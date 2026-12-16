@@ -1,0 +1,15 @@
+{
+  "name": "xload-monorepo",
+  "private": true,
+  "version": "0.1.0",
+  "description": "Project Xload: a bare-bones web framework for Cloudflare Workers + D1. Static sites, blogs and full-stack apps, no bundler.",
+  "license": "AGPL-3.0-or-later",
+  "type": "module",
+  "packageManager": "pnpm@12.29.0",
+  "engines": { "node": ">=22.13" },
+  "scripts": {
+    "test": "node --test \"tests/*.test.mjs\"",
+    "headers": "node scripts/license-headers.mjs --fix",
+    "check": "node scripts/license-headers.mjs && node --test \"tests/*.test.mjs\""
+  }
+}

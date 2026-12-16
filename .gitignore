@@ -1,0 +1,9 @@
+node_modules/
+dist/
+.xload/
+.wrangler/
+.dev.vars
+.env
+.env.*
+public/_xload/
+templates/*/public/_headers

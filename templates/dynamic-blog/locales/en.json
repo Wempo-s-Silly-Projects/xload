@@ -1,0 +1,12 @@
+{
+  "about.title": "About",
+  "about.body": "A tiny blog on Project Xload. Posts live in D1 and only the owner can write.",
+  "posts.title": "Posts",
+  "posts.empty": "Nothing here yet. Sign in and write the first one!",
+  "posts.write": "Write",
+  "posts.fieldTitle": "Title",
+  "posts.fieldBody": "Post (markdown)",
+  "posts.publish": "Publish",
+  "posts.delete": "Delete this post",
+  "posts.confirmDelete": "Delete this post for good?"
+}

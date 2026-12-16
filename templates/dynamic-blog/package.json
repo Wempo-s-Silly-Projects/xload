@@ -1,0 +1,15 @@
+{
+  "name": "xload-template-dynamic-blog",
+  "private": true,
+  "type": "module",
+  "license": "AGPL-3.0-or-later",
+  "scripts": {
+    "dev": "xload dev",
+    "sync": "xload sync",
+    "migrate:remote": "xload sync && wrangler d1 migrations apply DB --remote",
+    "deploy": "xload sync && wrangler deploy"
+  },
+  "dependencies": {
+    "xload": "workspace:*"
+  }
+}

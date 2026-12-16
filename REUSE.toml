@@ -1,0 +1,9 @@
+version = 1
+
+# Files that can't carry a comment header (JSON, markdown, TOML, lock files,
+# content) are covered here. Code files carry their own header.
+[[annotations]]
+path = ["**/*.json", "**/*.md", "**/*.toml", "**/*.yaml", "**/*.sql", "**/.gitignore", "**/.gitkeep", "**/.dev.vars.example", "pnpm-lock.yaml"]
+precedence = "aggregate"
+SPDX-FileCopyrightText = "2026 ItsWempo"
+SPDX-License-Identifier = "AGPL-3.0-or-later"

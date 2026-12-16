@@ -1,0 +1,17 @@
+{
+  "name": "xload",
+  "version": "0.1.0",
+  "description": "Project Xload: a bare-bones framework for static sites, blogs and full-stack apps on Cloudflare Workers + D1.",
+  "license": "AGPL-3.0-or-later",
+  "type": "module",
+  "bin": { "xload": "./bin/xload.mjs" },
+  "exports": {
+    ".": "./src/index.mjs",
+    "./plugins/*": "./src/plugins/*.mjs",
+    "./*": "./src/*.mjs"
+  },
+  "dependencies": {
+    "@xload/experience": "workspace:*",
+    "@xload/frontload": "workspace:*"
+  }
+}

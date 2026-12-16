@@ -1,0 +1,8 @@
+# A fully static site: `xload build` writes dist/, and Workers static assets
+# serve it. No Worker code runs at all (there is no `main`).
+name = "my-blog"
+compatibility_date = "2026-12-01"
+
+[assets]
+directory = "dist"
+not_found_handling = "404-page"
