@@ -66,8 +66,42 @@ export function safeUrl(value) {
 }
 
 const URL_ATTRIBUTE = /\s(?:href|src|action|formaction|poster|cite|srcset)\s*=\s*["']$/i;
-const HANDLER_ATTRIBUTE = /\son[a-z]+\s*=\s*["']?[^"']*$/i;
 const UNQUOTED_ATTRIBUTE = /=\s*$/;
+
+const isSpace = (ch) => /\s/.test(ch);
+const isLetter = (ch) => /[a-z]/i.test(ch);
+
+// True when text[0..end) ends with whitespace + "on" + letters (" onclick").
+function endsWithHandlerName(text, end) {
+  let start = end;
+  while (start > 0 && isLetter(text[start - 1])) start--;
+  return end - start > 2 && text.slice(start, start + 2).toLowerCase() === "on" && start > 0 && isSpace(text[start - 1]);
+}
+
+// True while the template text so far ends inside an on* attribute value
+// (<button onclick="...  or  onclick=...). Same result as the old regex
+// /\son[a-z]+\s*=\s*["']?[^"']*$/i, but a linear scan: that regex
+// backtracked polynomially on long runs of spaces (CodeQL js/polynomial-redos).
+function insideHandlerAttribute(prefix) {
+  const lastQuote = Math.max(prefix.lastIndexOf('"'), prefix.lastIndexOf("'"));
+  // The value opened with the last quote: on*= right before it.
+  if (lastQuote >= 0) {
+    let i = lastQuote;
+    while (i > 0 && isSpace(prefix[i - 1])) i--;
+    if (i > 0 && prefix[i - 1] === "=") {
+      let j = i - 1;
+      while (j > 0 && isSpace(prefix[j - 1])) j--;
+      if (endsWithHandlerName(prefix, j)) return true;
+    }
+  }
+  // An unquoted value: some on*= after the last quote.
+  for (let eq = prefix.indexOf("=", lastQuote + 1); eq >= 0; eq = prefix.indexOf("=", eq + 1)) {
+    let j = eq;
+    while (j > lastQuote + 1 && isSpace(prefix[j - 1])) j--;
+    if (endsWithHandlerName(prefix, j)) return true;
+  }
+  return false;
+}
 
 // Inside raw text = after a <script ...> / <style ...> opening tag has CLOSED
 // (its ">") and before the matching end tag. Attributes of the opening tag
@@ -99,7 +133,7 @@ export function html(strings, ...values) {
     const rawTag = insideRawText(out);
     if (rawTag) throw new Error(`html\`\`: no interpolation inside <${rawTag}>. Use jsonScript() or a data-* attribute.`);
     const inTag = insideTag(out);
-    if (inTag && HANDLER_ATTRIBUTE.test(out)) throw new Error("html``: no interpolation inside on* event handler attributes.");
+    if (inTag && insideHandlerAttribute(out)) throw new Error("html``: no interpolation inside on* event handler attributes.");
     if (inTag && UNQUOTED_ATTRIBUTE.test(out)) throw new Error('html``: quote attribute values, like attr="${value}".');
     if (inTag && URL_ATTRIBUTE.test(out) && !(value instanceof SafeHtml)) out += escapeHtml(safeUrl(value));
     else out += render(value);

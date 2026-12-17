@@ -101,5 +101,10 @@ export function fillPattern(pattern, params = {}) {
     const value = String(params[name]);
     return segment.startsWith("*") ? value.split("/").map(encodeURIComponent).join("/") : encodeURIComponent(value);
   });
-  return ("/" + filled.join("/")).replace(/\/+$/, "") || "/";
+  // Trailing slashes trimmed with a loop: /\/+$/ is polynomial on long
+  // runs of "/" (CodeQL js/polynomial-redos).
+  const path = "/" + filled.join("/");
+  let end = path.length;
+  while (end > 0 && path[end - 1] === "/") end--;
+  return path.slice(0, end) || "/";
 }

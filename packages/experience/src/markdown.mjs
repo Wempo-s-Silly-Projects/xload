@@ -29,24 +29,122 @@ import { escapeHtml, raw, safeUrl } from "./html.mjs";
 
 // heading ids: lower-case words joined by "-".
 export const slugify = (text) => String(text).toLowerCase().normalize("NFKD")
-  .replace(/[\u0300-\u036f]/g, "").replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 80);
+  .replace(/[\u0300-\u036f]/g, "").replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "").slice(0, 80);
 
-const INLINE = /(`+)([\s\S]*?[^`])\1(?!`)|!\[([^\]]*)\]\(([^)\s]*)\)|\[([^\]]+)\]\(([^)\s]*)\)|\*\*([^*]+)\*\*|\*([^*\s][^*]*)\*|_([^_\s][^_]*)_/g;
+// Inline spans, scanned left to right in one pass. Same spans as the old
+// single INLINE regex, but every "where does this close?" question is
+// answered from a table built once, so hostile input like "[[[[...]x" or
+// "![![![..." can't make it rescan the text (that regex was polynomial:
+// CodeQL js/polynomial-redos).
+const isSpace = (ch) => /\s/.test(ch);
+
+// next[i] = index of the first `char` at or after i, or -1.
+function nextIndexTable(text, char) {
+  const next = new Int32Array(text.length + 1).fill(-1);
+  for (let i = text.length - 1; i >= 0; i--) next[i] = text[i] === char ? i : next[i + 1];
+  return next;
+}
+
+// Code spans. For each maximal run of r backticks: the longest k <= r such
+// that a later run of exactly k backticks exists, and where that run starts
+// (the old regex picked the same span: it shrank the opener until it found a
+// closer). Built right to left in one pass, O(total backticks).
+function codeSpans(text) {
+  const runs = [];
+  for (let i = 0; i < text.length;) {
+    if (text[i] !== "`") { i++; continue; }
+    let j = i;
+    while (text[j] === "`") j++;
+    runs.push([i, j - i]);
+    i = j;
+  }
+  const spans = new Map();
+  const nextOfLength = new Map();
+  for (let r = runs.length - 1; r >= 0; r--) {
+    const [start, length] = runs[r];
+    for (let k = length; k >= 1; k--) {
+      if (nextOfLength.has(k)) { spans.set(start, { ticks: k, close: nextOfLength.get(k) }); break; }
+    }
+    nextOfLength.set(length, start);
+  }
+  return spans;
+}
+
+// Scans "(url)" right after the "]" at index close: [^)\s]* then ")".
+// Returns { href, end } or null. Memoized per "]" so repeated openers that
+// share one "]" don't rescan the url.
+function linkTarget(text, close, cache) {
+  if (cache.has(close)) return cache.get(close);
+  let result = null;
+  if (text[close + 1] === "(") {
+    let k = close + 2;
+    while (k < text.length && text[k] !== ")" && !isSpace(text[k])) k++;
+    if (text[k] === ")") result = { href: text.slice(close + 2, k), end: k + 1 };
+  }
+  cache.set(close, result);
+  return result;
+}
 
 export function renderInline(text) {
+  text = String(text);
+  const nextBracket = nextIndexTable(text, "]");
+  const nextStar = nextIndexTable(text, "*");
+  const nextUnderscore = nextIndexTable(text, "_");
+  const spans = codeSpans(text);
+  const targets = new Map();
   let out = "";
-  let last = 0;
-  for (const match of String(text).matchAll(INLINE)) {
-    out += escapeHtml(text.slice(last, match.index));
-    last = match.index + match[0].length;
-    const [, ticks, code, alt, src, label, href, strong, em1, em2] = match;
-    if (ticks) out += `<code>${escapeHtml(code.trim())}</code>`;
-    else if (src !== undefined) out += `<img src="${escapeHtml(safeUrl(src))}" alt="${escapeHtml(alt)}" loading="lazy">`;
-    else if (label !== undefined) out += `<a href="${escapeHtml(safeUrl(href))}">${renderInline(label)}</a>`;
-    else if (strong !== undefined) out += `<strong>${renderInline(strong)}</strong>`;
-    else out += `<em>${renderInline(em1 ?? em2)}</em>`;
+  let plain = 0;
+  let i = 0;
+  const emit = (start, end, html) => {
+    out += escapeHtml(text.slice(plain, start)) + html;
+    plain = i = end;
+  };
+  while (i < text.length) {
+    const ch = text[i];
+    if (ch === "`") {
+      const span = spans.get(i);
+      if (span) emit(i, span.close + span.ticks, `<code>${escapeHtml(text.slice(i + span.ticks, span.close).trim())}</code>`);
+      else while (text[i] === "`") i++;
+      continue;
+    }
+    if (ch === "!" && text[i + 1] === "[") {
+      const close = nextBracket[i + 2];
+      const target = close >= 0 ? linkTarget(text, close, targets) : null;
+      if (target) {
+        emit(i, target.end, `<img src="${escapeHtml(safeUrl(target.href))}" alt="${escapeHtml(text.slice(i + 2, close))}" loading="lazy">`);
+        continue;
+      }
+    } else if (ch === "[") {
+      const close = nextBracket[i + 1];
+      const target = close > i + 1 ? linkTarget(text, close, targets) : null;
+      if (target) {
+        emit(i, target.end, `<a href="${escapeHtml(safeUrl(target.href))}">${renderInline(text.slice(i + 1, close))}</a>`);
+        continue;
+      }
+    } else if (ch === "*") {
+      if (text[i + 1] === "*") {
+        const close = nextStar[i + 2];
+        if (close > i + 2 && text[close + 1] === "*") {
+          emit(i, close + 2, `<strong>${renderInline(text.slice(i + 2, close))}</strong>`);
+          continue;
+        }
+      } else if (i + 1 < text.length && !isSpace(text[i + 1])) {
+        const close = nextStar[i + 1];
+        if (close > i + 1) {
+          emit(i, close + 1, `<em>${renderInline(text.slice(i + 1, close))}</em>`);
+          continue;
+        }
+      }
+    } else if (ch === "_" && i + 1 < text.length && text[i + 1] !== "_" && !isSpace(text[i + 1])) {
+      const close = nextUnderscore[i + 1];
+      if (close > i + 1) {
+        emit(i, close + 1, `<em>${renderInline(text.slice(i + 1, close))}</em>`);
+        continue;
+      }
+    }
+    i++;
   }
-  return out + escapeHtml(String(text).slice(last));
+  return out + escapeHtml(text.slice(plain));
 }
 
 const LIST_ITEM = /^\s{0,3}([-*]|\d{1,9}\.)\s+(.*)$/;

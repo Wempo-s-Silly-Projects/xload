@@ -122,7 +122,13 @@ export async function importMapHash() {
 
 export async function writeHeaders(root, app, extraCsp = app.csp ?? {}) {
   const file = join(root, "public", "_headers");
-  if (existsSync(file) && !(await readFile(file, "utf8")).includes(HEADERS_MARKER)) return false;
+  // Leave a hand-written _headers alone. Read it directly (no exists check
+  // first, so nothing can change between the check and the read).
+  const current = await readFile(file, "utf8").catch((error) => {
+    if (error.code === "ENOENT") return null;
+    throw error;
+  });
+  if (current !== null && !current.includes(HEADERS_MARKER)) return false;
   const merged = { "script-src": [await importMapHash()] };
   for (const source of [extraCsp, ...app.extensions.plugins.map((plugin) => plugin.csp)]) {
     for (const [name, list] of Object.entries(source)) merged[name] = [...(merged[name] ?? []), ...list];

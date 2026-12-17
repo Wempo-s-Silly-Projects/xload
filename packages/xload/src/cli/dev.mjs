@@ -25,7 +25,7 @@
 // Restart after changing app.mjs (no watcher, on purpose: no magic).
 import { createServer } from "node:http";
 import { existsSync, readFileSync } from "node:fs";
-import { mkdir, readFile, stat } from "node:fs/promises";
+import { mkdir, readFile } from "node:fs/promises";
 import { extname, join, normalize, sep } from "node:path";
 import { Readable } from "node:stream";
 import { sync } from "./sync.mjs";
@@ -101,10 +101,12 @@ export function folderAssets(dir) {
         return new Response("Not found", { status: 404 });
       }
       const candidates = [file, join(file, "index.html")];
+      // Read straight away (no stat first): a folder or a missing file just
+      // fails the read, so there is no check-then-use race.
       for (const candidate of candidates) {
-        const info = await stat(candidate).catch(() => null);
-        if (info?.isFile()) {
-          return new Response(await readFile(candidate), {
+        const body = await readFile(candidate).catch(() => null);
+        if (body) {
+          return new Response(body, {
             headers: { "Content-Type": TYPES[extname(candidate).toLowerCase()] ?? "application/octet-stream" },
           });
         }
