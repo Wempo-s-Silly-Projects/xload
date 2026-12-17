@@ -6,6 +6,8 @@ packages:
 # guards them.
 # Every package with an install script must be listed in allowBuilds, each
 # with a reason. Nothing in the lockfile needs one today.
+# Refuse installs on a Node older than "engines" says (and npm/yarn).
+engineStrict: true
 strictDepBuilds: true
 allowBuilds: {}
 # Don't resolve versions published less than 7 days ago (minutes).

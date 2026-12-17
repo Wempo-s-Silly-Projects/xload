@@ -6,7 +6,7 @@
   "license": "AGPL-3.0-or-later",
   "type": "module",
   "packageManager": "pnpm@12.29.0",
-  "engines": { "node": ">=22.13" },
+  "engines": { "node": ">=22.13", "npm": "please-use-pnpm", "yarn": "please-use-pnpm" },
   "scripts": {
     "test": "node --test \"tests/*.test.mjs\"",
     "headers": "node scripts/license-headers.mjs --fix",
