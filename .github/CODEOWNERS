@@ -1,3 +1,5 @@
+# SPDX-FileCopyrightText: 2026 ItsWempo
+# SPDX-License-Identifier: AGPL-3.0-or-later
 # Code owners (https://docs.github.com/en/repositories/managing-your-repositorys-settings-and-features/customizing-your-repository/about-code-owners).
 # Changes to these paths ask Wempo for review: they decide what runs in CI,
 # what gets installed, what ships and what touches the database.

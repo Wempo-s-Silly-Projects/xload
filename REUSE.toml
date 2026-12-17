@@ -7,3 +7,10 @@ path = ["**/*.json", "**/*.md", "**/*.toml", "**/*.yaml", "**/*.sql", "**/.gitig
 precedence = "aggregate"
 SPDX-FileCopyrightText = "2026 ItsWempo"
 SPDX-License-Identifier = "AGPL-3.0-or-later"
+
+# These match SPDX lines in a regex/string, which REUSE would read as a tag.
+[[annotations]]
+path = ["scripts/license-headers.mjs", "tests/license-headers.test.mjs"]
+precedence = "override"
+SPDX-FileCopyrightText = "2026 ItsWempo"
+SPDX-License-Identifier = "AGPL-3.0-or-later"
