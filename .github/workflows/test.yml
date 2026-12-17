@@ -29,6 +29,13 @@ jobs:
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 26
-      # Links the workspace packages (xload, @xload/frontload, ...) the tests import.
-      - run: pnpm install --frozen-lockfile
+      - name: pnpm matches package.json packageManager
+        run: |
+          want=$(node -p "require('./package.json').packageManager.replace(/^pnpm@/, '')")
+          have=$(pnpm --version)
+          echo "packageManager pnpm@$want, running pnpm@$have"
+          test "$want" = "$have"
+      # Links the workspace packages the tests import; trust-lockfile=false
+      # re-checks every lockfile entry against pnpm-workspace.yaml.
+      - run: pnpm install --frozen-lockfile --config.trust-lockfile=false
       - run: pnpm run check

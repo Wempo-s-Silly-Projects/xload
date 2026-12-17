@@ -1,3 +1,27 @@
 packages:
   - "packages/*"
   - "templates/*"
+
+# Supply-chain settings, the same as Wempo's Forum; tests/pnpm-policy.test.mjs
+# guards them.
+# Every package with an install script must be listed in allowBuilds, each
+# with a reason. Nothing in the lockfile needs one today.
+strictDepBuilds: true
+allowBuilds: {}
+# Don't resolve versions published less than 7 days ago (minutes).
+minimumReleaseAge: 10080
+# A version whose registry metadata has no publish time fails the install
+# instead of skipping the age check (pnpm's default is to skip it).
+minimumReleaseAgeIgnoreMissingTime: false
+# Exceptions go in minimumReleaseAgeExclude, one exact name@version each.
+minimumReleaseAgeExcludePrune: true
+# Fail an install if a package's publish trust drops (provenance before, none
+# now): the classic sign of a stolen token. Versions older than 30 days
+# (minutes) are skipped, so an old release re-pulled from a compromised
+# account isn't caught here; the 7-day rule and the lockfile pins cover that.
+trustPolicy: no-downgrade
+trustPolicyIgnoreAfter: 43200
+trustPolicyExcludePrune: true
+# Only skills we write ourselves load into .claude/skills.
+skills:
+  dirs: []
