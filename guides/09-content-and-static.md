@@ -61,7 +61,7 @@ With nothing dynamic, you don't need a Worker at all:
 ```toml
 # wrangler.toml
 name = "my-blog"
-compatibility_date = "2026-12-01"
+compatibility_date = "2026-12-08"
 [assets]
 directory = "dist"
 not_found_handling = "404-page"

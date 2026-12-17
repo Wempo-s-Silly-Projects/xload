@@ -1,7 +1,7 @@
 # A fully static site: `xload build` writes dist/, and Workers static assets
 # serve it. No Worker code runs at all (there is no `main`).
 name = "my-site"
-compatibility_date = "2026-12-01"
+compatibility_date = "2026-12-08"
 
 [assets]
 directory = "dist"

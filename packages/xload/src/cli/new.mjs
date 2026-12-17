@@ -53,7 +53,7 @@ export default createApp({ name: "NAME", pages: [home] });
 
 const WRANGLER = `name = "NAME"
 main = "app.mjs"
-compatibility_date = "2026-12-01"
+compatibility_date = "2026-12-08"
 
 [assets]
 directory = "public"
