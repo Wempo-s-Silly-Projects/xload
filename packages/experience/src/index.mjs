@@ -31,3 +31,6 @@ export * from "./session.mjs";
 export * from "./markdown.mjs";
 export * from "./content.mjs";
 export * from "./extensions.mjs";
+export * from "./rules.mjs";
+export * from "./tables.mjs";
+export * from "./files.mjs";

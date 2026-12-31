@@ -7,7 +7,7 @@ handle, sessions, translations, rate limits. It runs on every request.
 
 | Module | id | Gives you |
 |---|---|---|
-| `d1({ binding })` | `d1` | `ctx.db` |
+| `d1({ binding })` | `d1` | `ctx.db` (closed in pages and routes; see [tables](04-d1-and-migrations.md)) |
 | `sessions(options)` | `sessions` (needs `d1`) | `ctx.session` (`{ userId, csrf }` or null), `ctx.signIn(userId)`, `ctx.signOut()`; checks CSRF on every write |
 | `i18n({ locales, messages, fallback })` | `i18n` | `ctx.locale`, `ctx.t`, `ctx.tn` |
 | `rateLimits({ bindings })` | `rate-limits` | `ctx.rateLimit(scope, actor)` |
@@ -44,7 +44,8 @@ export function maintenance() {
   property, so a service nobody touches costs nothing. Service names can't
   shadow Xload's own ctx fields.
 - **Middleware** is `(ctx, next) => Response`. Call `next()` to carry on,
-  or return early (throw an `HttpError` to refuse a request).
+  or return early (throw an `HttpError` to refuse a request). It gets the open
+  `ctx.db` and `ctx.env`, because modules are core plumbing.
 - **Dependencies:** a module may only depend on modules. The core never
   needs the extras; that's the whole point of the split.
 

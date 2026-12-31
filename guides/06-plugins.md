@@ -15,10 +15,10 @@ export function guestbook() {
     description: "A guestbook anyone can sign",
     requires: ["d1", "rate-limits"],       // modules it needs
     after: ["accounts"],                    // plugins it builds on (see below)
-    migrations: [{ name: "guestbook", sql: "CREATE TABLE IF NOT EXISTS guestbook (...)" }],
-    pages: [definePage({ path: "/guestbook", prerender: false, render: () => html`...` })],
+    tables: [guestbookEntries],              // from defineTable()
+    pages: [definePage({ path: "/guestbook", who: "anyone", prerender: false, render: () => html`...` })],
     routes(router) {
-      router.post("/api/guestbook", async (ctx) => { /* ... */ return json({ ok: true }, 201); });
+      router.post("/api/guestbook", { who: "anyone" }, async (ctx) => { /* ... */ return json({ ok: true }, 201); });
     },
     hooks: {
       nav: () => html`<a href="/guestbook">Guestbook</a>`,
@@ -47,7 +47,9 @@ createApp({ modules: [d1(), rateLimits({ bindings: { guestbook: "GB_LIMITER" } }
 | `assets` | A folder of browser files that `xload sync` copies to `public/_xload/plugins/<id>/`. |
 | `messages` | Translations, merged under the app's own (the app wins). |
 | `csp` | Extra CSP sources, only while the plugin is on. |
-| `migrations` | Written to `migrations/` by `xload sync`. |
+| `tables` | [Tables](12-build-from-a-sentence.md#tables) with their rules. |
+| `migrations` | Plain SQL, written to `migrations/` by `xload sync`. |
+| `viewer` | How Xload learns who is signed in. One plugin per app has it; `accounts` does. |
 
 The switch is `PLUGIN_<ID>=off` (`PLUGIN_GUESTBOOK=off`), and the same rules
 as modules apply.
@@ -61,9 +63,8 @@ nav hook and a browser script. The first-party
 
 ## Rules for plugin authors
 
-- Gate writes on the server: `await requireUser(ctx, "owner")` (from
-  `xload/plugins/accounts`), never just by hiding a button.
-- Rate-limit anything that writes.
+- Put who-may-what in the table rules and in `who`, never just in a hidden
+  button. Writes are rate limited for you.
 - Build markup with `html` and browser DOM with `h()`; never `innerHTML`.
 - Put every visible string in `messages` and read it with `ctx.t`.
 - Prefix your tables and your `data-` attributes with the plugin id, so two

@@ -29,6 +29,7 @@ import { DatabaseSync } from "node:sqlite";
 function normalize(value) {
   if (value === undefined) throw new TypeError("D1_TYPE_ERROR: Type 'undefined' not supported");
   if (typeof value === "boolean") return value ? 1 : 0;
+  if (value instanceof ArrayBuffer) return new Uint8Array(value);
   return value;
 }
 

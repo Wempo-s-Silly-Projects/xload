@@ -44,6 +44,7 @@ quotes and code blocks. Raw HTML in markdown is shown as text, and
 ```js
 definePage({
   path: "/posts/:slug",
+  who: "anyone",
   paths: () => content.getCollection("posts").map((entry) => ({ slug: entry.slug })),
   load: (ctx) => content.getEntry("posts", ctx.params.slug),
   render: (ctx) => content.render(ctx.data),

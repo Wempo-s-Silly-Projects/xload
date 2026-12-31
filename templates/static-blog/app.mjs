@@ -30,6 +30,7 @@ const date = (value) => (value ? html`<time datetime="${value}">${value}</time>`
 
 const home = definePage({
   path: "/",
+  who: "anyone",
   render: () => html`<h1>Latest posts</h1>
 <ul class="post-list">
 ${posts().map((post) => html`<li><a href="/posts/${post.slug}">${post.data.title ?? post.slug}</a> ${date(post.data.date)}</li>`)}
@@ -38,6 +39,7 @@ ${posts().map((post) => html`<li><a href="/posts/${post.slug}">${post.data.title
 
 const post = definePage({
   path: "/posts/:slug",
+  who: "anyone",
   paths: () => posts().map((entry) => ({ slug: entry.slug })),
   load: (ctx) => content.getEntry("posts", ctx.params.slug),
   title: (ctx) => ctx.data.data.title ?? ctx.data.slug,
@@ -51,6 +53,7 @@ ${content.render(ctx.data)}
 
 const about = definePage({
   path: "/about",
+  who: "anyone",
   title: "About",
   render: () => html`<h1>About</h1><p>This blog is built with Project Xload. Edit content/posts/ to write.</p>`,
 });

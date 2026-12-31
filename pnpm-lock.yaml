@@ -208,6 +208,12 @@ importers:
         specifier: workspace:*
         version: link:../../packages/xload
 
+  templates/full-app:
+    dependencies:
+      xload:
+        specifier: workspace:*
+        version: link:../../packages/xload
+
   templates/static-blog:
     dependencies:
       xload:

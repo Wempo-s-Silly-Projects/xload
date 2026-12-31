@@ -38,7 +38,11 @@ export function createRouter() {
   const routes = [];
   let sorted = true;
 
-  function add(method, pattern, handler, meta = {}) {
+  // add(method, pattern, handler) or add(method, pattern, rules, handler):
+  // `rules` is an object kept with the route (who, limit ...).
+  function add(method, pattern, ...rest) {
+    const [meta, handler] = rest.length > 1 ? rest : [{}, rest[0]];
+    if (meta === null || typeof meta !== "object") throw new TypeError(`route ${pattern}: the rules come before the handler, like { who: "member" }`);
     const upper = String(method).toUpperCase();
     if (upper !== "*" && !METHODS.includes(upper)) throw new TypeError("Unknown method: " + method);
     if (typeof handler !== "function") throw new TypeError("Route handler must be a function: " + pattern);
@@ -95,10 +99,10 @@ export function createRouter() {
     match,
     handle,
     routes: () => ordered().map(({ method, pattern, meta }) => ({ method, pattern, meta })),
-    all: (pattern, handler, meta) => add("*", pattern, handler, meta),
+    all: (pattern, ...rest) => add("*", pattern, ...rest),
   };
   for (const method of METHODS) {
-    api[method.toLowerCase()] = (pattern, handler, meta) => add(method, pattern, handler, meta);
+    api[method.toLowerCase()] = (pattern, ...rest) => add(method, pattern, ...rest);
   }
   api.del = api.delete;
   return api;

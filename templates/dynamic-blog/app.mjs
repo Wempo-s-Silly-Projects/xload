@@ -30,6 +30,7 @@ import en from "./locales/en.json" with { type: "json" };
 
 const about = definePage({
   path: "/about",
+  who: "anyone",
   title: (ctx) => ctx.t("about.title"),
   render: (ctx) => html`<h1>${ctx.t("about.title")}</h1><p>${ctx.t("about.body")}</p>`,
 });

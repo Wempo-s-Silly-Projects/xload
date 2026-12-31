@@ -158,7 +158,7 @@ test("posts: anonymous writes are 401, /write redirects to /signin, delete works
   assert.equal((await client(env).call("/api/posts", { method: "POST", body: { title: "x", body: "y" } })).status, 401);
   const write = await client(env).call("/write");
   assert.equal(write.status, 303);
-  assert.equal(new URL(write.headers.get("Location")).pathname, "/signin");
+  assert.equal(write.headers.get("Location"), "/signin");
   const { slug } = await (await owner.call("/api/posts", { method: "POST", body: { title: "Bye", body: "soon" } })).json();
   assert.equal((await owner.call("/api/posts/" + slug, { method: "DELETE" })).status, 200);
   assert.equal((await client(env).call("/posts/" + slug)).status, 404);

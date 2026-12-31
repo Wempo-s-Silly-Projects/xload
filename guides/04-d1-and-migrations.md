@@ -13,28 +13,32 @@ migrations_dir = "migrations"
 
 ```js
 import { createApp, d1 } from "xload";
-export default createApp({ modules: [d1()] });   // ctx.db is env.DB
+export default createApp({ modules: [d1(), ...], tables: [notes] });
 ```
 
 `d1()` switches itself off (with every module and plugin that depends on it)
 when the binding isn't there, rather than crashing on the first query.
 
-## Queries
+## Tables
 
-`ctx.db` is the plain D1 binding. Always use `?` placeholders and `.bind()`;
-never build SQL out of strings a person typed.
+Describe tables with `defineTable()` and use them through `ctx.table()`.
+Each one says who may read, create, update and delete its rows, or the app
+doesn't start. The whole story is in
+[from one sentence to a safe app](12-build-from-a-sentence.md).
 
-```js
-const post = await ctx.db.prepare("SELECT * FROM posts WHERE slug = ?").bind(slug).first();
-const { results } = await ctx.db.prepare("SELECT slug, title FROM posts ORDER BY created_at DESC LIMIT 50").all();
-```
-
-Xload also has tiny helpers (`first`, `all`, `run`, `requireChanged`,
-`batch`) if you like them; they're optional.
+`ctx.db`, the plain D1 binding, is closed in pages and routes, because raw SQL
+skips those rules. A route opens it with `bypassRules: "the reason"`. There,
+always use `?` placeholders and `.bind()`; never build SQL out of strings a
+person typed. Your own modules get the open one: they're core plumbing.
 
 ## Migrations
 
-Modules and plugins carry their own tables:
+`xload sync` compares `defineTable()` with the migrations you already have and
+writes one file with what's new: a `CREATE TABLE`, or an `ALTER TABLE ... ADD
+COLUMN` (the new column must be optional or have a default). Renaming,
+dropping or changing a column you write by hand.
+
+Modules and plugins can also carry plain SQL:
 
 ```js
 definePlugin({ id: "posts", migrations: [{ name: "posts", sql: "CREATE TABLE IF NOT EXISTS posts (...)" }] });

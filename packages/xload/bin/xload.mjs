@@ -19,7 +19,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // SPDX-FileCopyrightText: 2026 ItsWempo
 
-// The xload command: new, templates, sync, build, dev.
+// The xload command: new, templates, sync, check, build, dev.
 import { create, listTemplates } from "../src/cli/new.mjs";
 import { sync } from "../src/cli/sync.mjs";
 import { build } from "../src/cli/build.mjs";
@@ -31,6 +31,7 @@ const HELP = `xload: Project Xload
   xload templates                       list the templates
   xload sync                            generate content, copy browser files, write migrations
   xload build                           prerender pages into dist/
+  xload check                           list who may read and change everything
   xload dev [--port 8787]               run the app locally (Node + a local D1 stand-in)
 `;
 
@@ -56,6 +57,11 @@ async function main([command, ...args]) {
     case "sync":
       await sync(process.cwd());
       return;
+    case "check": {
+      const { check } = await import("../src/cli/check.mjs");
+      console.log(await check(process.cwd()));
+      return;
+    }
     case "build":
       await build(process.cwd());
       return;

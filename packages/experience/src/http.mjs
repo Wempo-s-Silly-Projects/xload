@@ -198,6 +198,26 @@ export async function readJson(request, maximum = MAX_JSON_BYTES) {
   return value;
 }
 
+// readForm(request): the fields of a JSON or multipart/form-data body as one
+// plain object. Files arrive as File objects.
+export async function readForm(request, maximum = 2_000_000) {
+  const type = request.headers.get("Content-Type") ?? "";
+  if (mediaType(type)?.type !== "multipart/form-data") return readJson(request);
+  const bytes = await readLimitedBody(request, maximum);
+  let form;
+  try {
+    form = await new Response(bytes, { headers: { "Content-Type": type } }).formData();
+  } catch {
+    throw new HttpError(400, "That form couldn't be read.", { code: "bad_form" });
+  }
+  const fields = {};
+  for (const [name, value] of form) {
+    if (FORBIDDEN_KEYS.has(name) || Object.hasOwn(fields, name)) throw new HttpError(400, "That form has a field twice.", { code: "bad_form" });
+    fields[name] = value;
+  }
+  return fields;
+}
+
 export function requiredText(value, field, maximum) {
   if (typeof value !== "string") throw new HttpError(400, "Enter a valid " + field + ".", { code: "bad_field" });
   const result = value.trim();

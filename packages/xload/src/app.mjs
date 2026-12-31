@@ -24,8 +24,9 @@
 //     name: "My site",
 //     modules: [d1(), sessions(), i18n({ locales: ["en"] })],
 //     plugins: [accounts()],
+//     tables: [notes],
 //     pages: [home, post],
-//     routes: (router) => router.get("/api/hello", () => json({ hi: true })),
+//     routes: (router) => router.get("/api/hello", { who: "anyone" }, () => json({ hi: true })),
 //   });
 //
 // The default export IS the Worker (it has fetch), so wrangler.toml's
@@ -38,14 +39,16 @@
 // response leaves with the security headers and one merged CSP.
 import {
   HttpError, buildCsp, checkRegistry, createRouter, errorReply, html, htmlResponse, isDocumentRequest,
-  isSafeHtml, resolveExtensions, secureResponse, unconditional, GENERIC_ERROR,
+  isSafeHtml, redirect, resolveExtensions, roleAllows, secureResponse, tableAccess, unconditional, GENERIC_ERROR,
+  checkTables, checkWho, describeTable,
 } from "@xload/experience";
 import { renderPage } from "./page.mjs";
+import { addTableRoutes } from "./crud.mjs";
 import { IMPORT_MAP, defaultLayout, errorBody, headTags, notFoundBody } from "./layout.mjs";
 
 const RESERVED = new Set([
   "request", "env", "url", "params", "waitUntil", "state", "app", "data", "route", "hook", "shell",
-  "session", "locale", "t", "tn", "extensions",
+  "session", "locale", "t", "tn", "extensions", "viewer", "table",
 ]);
 
 async function sha256Base64(text) {
@@ -70,10 +73,48 @@ function checkServices(modules) {
   }
 }
 
+const SAFE_METHODS = new Set(["GET", "HEAD", "OPTIONS"]);
+const isDatabase = (value) => value !== null && typeof value === "object" && typeof value.prepare === "function" && typeof value.batch === "function";
+const CLOSED = "Raw SQL skips the table rules. Use ctx.table(...), or give this route or page bypassRules: \"the reason\".";
+
+// What handlers get as ctx.env: everything except the database itself.
+const guardEnv = (env) => new Proxy(env ?? {}, {
+  get(target, name) {
+    const value = Reflect.get(target, name);
+    if (isDatabase(value)) throw new Error(CLOSED);
+    return value;
+  },
+});
+
+// checkRoutes(...): every problem at once, before the first request.
+function checkRoutes(routes, { limits, hasViewer }) {
+  const problems = [];
+  for (const { method, pattern, meta } of routes) {
+    const label = `route ${method} ${pattern}`;
+    try {
+      checkWho(meta.who, label);
+    } catch (error) {
+      problems.push(error.message);
+      continue;
+    }
+    if (meta.who !== "anyone" && !hasViewer) problems.push(`${label} is for ${meta.who}, but nothing tells Xload who is signed in. Add plugins: [accounts()].`);
+    if (meta.bypassRules !== undefined && (typeof meta.bypassRules !== "string" || meta.bypassRules.length < 10)) problems.push(`${label}: bypassRules is the reason, in words`);
+    const limit = limitOf(method, meta);
+    if (limit !== null && !limits.has(limit)) {
+      problems.push(`${label} needs the "${limit}" rate limit. Add rateLimits({ bindings: { ${limit}: "${limit.toUpperCase()}_LIMITER" } }) and its [[ratelimits]] block in wrangler.toml.`);
+    }
+  }
+  if (problems.length > 0) throw new TypeError("This app can't start:\n- " + problems.join("\n- "));
+}
+
+// Every route that changes things is rate limited: scope "write" unless the
+// route names another. limit: false turns it off.
+const limitOf = (method, meta) => (meta.limit === false ? null : meta.limit ?? (SAFE_METHODS.has(method) ? null : "write"));
+
 export function createApp(config = {}) {
   const {
     name = "Xload site", modules = [], plugins = [], pages = [], routes = null, layout = defaultLayout,
-    csp = {}, styles = [], scripts = [], storedSwitches = null, assetsBinding = "ASSETS",
+    tables = [], csp = {}, styles = [], scripts = [], storedSwitches = null, assetsBinding = "ASSETS",
   } = config;
   const ordered = checkRegistry({ modules, plugins });
   checkServices(ordered.modules);
@@ -85,7 +126,8 @@ export function createApp(config = {}) {
   const addPage = (page, owner) => {
     if (page?.kind !== "page") throw new TypeError("pages: use definePage(...)");
     pageList.push({ page, owner });
-    router.get(page.path, (ctx) => renderPage(page, ctx, layout, (body, status) => respondHtml(ctx, body, status)), { owner, page });
+    router.get(page.path, { owner, page, who: page.who, bypassRules: page.bypassRules },
+      (ctx) => renderPage(page, ctx, layout, (body, status) => respondHtml(ctx, body, status)));
   };
   for (const page of pages) addPage(page, null);
   if (routes) routes(router);
@@ -94,12 +136,26 @@ export function createApp(config = {}) {
     if (plugin.routes) {
       const scoped = {};
       for (const method of ["get", "head", "post", "put", "patch", "delete", "options", "all"]) {
-        scoped[method] = (pattern, handler, meta = {}) => router[method](pattern, handler, { ...meta, owner: plugin.id });
+        scoped[method] = (pattern, ...rest) => {
+          const [meta, handler] = rest.length > 1 ? rest : [{}, rest[0]];
+          router[method](pattern, { ...meta, owner: plugin.id }, handler);
+        };
       }
       scoped.del = scoped.delete;
       plugin.routes(scoped);
     }
   }
+
+  const allTables = checkTables([...tables, ...ordered.plugins.flatMap((plugin) => plugin.tables)]);
+  for (const table of allTables.values()) addTableRoutes(router, table);
+  const viewers = ordered.plugins.filter((plugin) => plugin.viewer);
+  if (viewers.length > 1) throw new Error(`plugins ${viewers.map((plugin) => plugin.id).join(" and ")} both say who is signed in`);
+  const people = viewers[0]?.viewer ?? null;
+  if (allTables.size > 0) {
+    if (!ordered.modules.some((module) => module.services.db)) throw new TypeError("Tables need a database: add d1() to modules");
+    if (!people) throw new TypeError("Tables need to know who is signed in: add accounts() from \"xload/plugins/accounts\" to plugins");
+  }
+  checkRoutes(router.routes(), { limits: new Set(ordered.modules.flatMap((module) => module.limits)), hasViewer: people !== null });
 
   let importMapHash = null;
   const scriptHash = async () => (importMapHash ??= "'sha256-" + await sha256Base64(IMPORT_MAP) + "'");
@@ -120,6 +176,14 @@ export function createApp(config = {}) {
     extensions: ordered,
     pages: () => pageList.map(({ page, owner }) => ({ page, owner })),
     routes: () => router.routes(),
+    tables: Object.freeze([...allTables.values()]),
+    // audit(): who may do what, in one place (`xload check` prints it).
+    audit: () => ({
+      tables: [...allTables.values()].map(describeTable),
+      routes: router.routes().filter(({ meta }) => !meta.table).map(({ method, pattern, meta }) => ({
+        method, path: pattern, who: meta.who, limit: limitOf(method, meta), ...(meta.bypassRules ? { bypassRules: meta.bypassRules } : {}),
+      })),
+    }),
     // pluginMessages(ctx, locale): enabled plugins' messages for a locale.
     pluginMessages(ctx, locale) {
       const merged = {};
@@ -130,8 +194,10 @@ export function createApp(config = {}) {
     },
   };
 
+  // Modules get `inner`, with the database. Pages, routes and hooks get a ctx
+  // on top of it where the database is behind the table rules.
   function buildContext(request, env, executionCtx, states) {
-    const ctx = {
+    const inner = {
       request, env, url: new URL(request.url), params: {}, state: {}, app, extensions: states, data: null,
       session: null, waitUntil: (promise) => executionCtx?.waitUntil?.(promise),
       isOn: (id) => states.get(id)?.enabled === true,
@@ -141,11 +207,11 @@ export function createApp(config = {}) {
       for (const [service, factory] of Object.entries(module.services)) {
         let built = false;
         let value;
-        Object.defineProperty(ctx, service, {
+        Object.defineProperty(inner, service, {
           enumerable: true,
           get() {
             if (!built) {
-              value = factory(ctx);
+              value = factory(inner);
               built = true;
             }
             return value;
@@ -153,6 +219,41 @@ export function createApp(config = {}) {
         });
       }
     }
+    let route = {};
+    const guarded = guardEnv(env);
+    const bypassing = () => typeof route.bypassRules === "string";
+    const access = (bypass) => tableAccess({
+      db: inner.db, viewer: ctx.viewer, tables: allTables, people, bypass, readOnly: SAFE_METHODS.has(request.method.toUpperCase()),
+    });
+    const ctx = Object.create(inner, {
+      env: { get: () => (bypassing() ? env : guarded) },
+      db: {
+        get() {
+          if (!bypassing()) throw new Error(CLOSED);
+          return inner.db;
+        },
+      },
+      table: { value: (table) => access(false)(table) },
+      // The app itself acting, not the visitor: only on a bypassRules route.
+      tableAsApp: {
+        value(table) {
+          if (!bypassing()) throw new Error(CLOSED);
+          return access(true)(table);
+        },
+      },
+    });
+    // findPerson(username) -> { id, username } or null.
+    ctx.findPerson = async (username) => (people && typeof username === "string"
+      ? await inner.db.prepare(`SELECT ${people.id} AS id, ${people.name} AS username FROM ${people.table} WHERE ${people.name} = ?`).bind(username).first() : null);
+    ctx.viewer = null;
+    ctx.params = {};
+    ctx.enter = async (meta) => {
+      if (people && inner.session && inner.isOn(viewers[0].id) && ctx.viewer === null) {
+        const found = await people.current(inner);
+        ctx.viewer = found ? Object.freeze({ ...found, id: String(found.id) }) : null;
+      }
+      route = meta;
+    };
     // hook(name): the joined html of every enabled plugin's hook.
     ctx.hook = async (hookName) => {
       const parts = [];
@@ -170,11 +271,11 @@ export function createApp(config = {}) {
     const enabledPlugins = ordered.plugins.filter((plugin) => states.get(plugin.id).enabled);
     ctx.shell = {
       styles: [...styles, ...enabledPlugins.flatMap((plugin) => plugin.client.styles)],
-      scripts: [...scripts, ...enabledPlugins.flatMap((plugin) => plugin.client.scripts)],
+      scripts: [...(allTables.size > 0 ? ["/_xload/frontload/forms.mjs"] : []), ...scripts, ...enabledPlugins.flatMap((plugin) => plugin.client.scripts)],
       head: () => headTags(ctx),
       bodyEnd: () => ctx.hook("body:end"),
     };
-    return ctx;
+    return { inner, ctx };
   }
 
   async function route(ctx) {
@@ -182,6 +283,14 @@ export function createApp(config = {}) {
     for (const { route: entry, params } of candidates) {
       if (entry.meta.owner && !ctx.isOn(entry.meta.owner)) continue;
       ctx.params = params;
+      await ctx.enter(entry.meta);
+      if (!roleAllows(entry.meta.who, ctx.viewer)) {
+        throw ctx.viewer
+          ? new HttpError(403, "You can't do that.", { code: "forbidden" })
+          : new HttpError(401, "Sign in first.", { code: "signin_required" });
+      }
+      const limit = limitOf(ctx.request.method.toUpperCase(), entry.meta);
+      if (limit !== null) await ctx.rateLimit(limit, ctx.viewer?.id ?? "");
       const response = await entry.handler(ctx);
       if (response) return response;
     }
@@ -206,6 +315,8 @@ export function createApp(config = {}) {
   async function errorPage(ctx, error) {
     if (wantsJson(ctx)) return errorReply(error, `[${name}] request failed:`);
     if (!(error instanceof HttpError)) console.error(`[${name}] page failed:`, error);
+    await ctx.enter({}).catch(() => {});
+    if (error instanceof HttpError && error.code === "signin_required" && people?.signin && ctx.isOn(viewers[0].id)) return redirect(people.signin);
     const status = error instanceof HttpError ? error.status : 500;
     const message = error instanceof HttpError ? error.message : GENERIC_ERROR;
     try {
@@ -224,9 +335,9 @@ export function createApp(config = {}) {
       return new Map();
     }) : new Map();
     const states = resolveExtensions(ordered, env, stored);
-    const ctx = buildContext(request, env, executionCtx, states);
+    const { inner, ctx } = buildContext(request, env, executionCtx, states);
     const chain = ordered.modules.filter((module) => module.middleware && states.get(module.id).enabled);
-    const run = (index) => (index < chain.length ? chain[index].middleware(ctx, () => run(index + 1)) : route(ctx));
+    const run = (index) => (index < chain.length ? chain[index].middleware(inner, () => run(index + 1)) : route(ctx));
     let response;
     try {
       response = await run(0);

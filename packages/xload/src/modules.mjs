@@ -99,6 +99,7 @@ export function rateLimits({ bindings = {} } = {}) {
   return defineModule({
     id: "rate-limits",
     description: "Workers rate limiting as ctx.rateLimit(scope, actor)",
+    limits: Object.keys(bindings),
     services: {
       rateLimit: (ctx) => (scope, actor = "") => rateLimit(ctx.request, ctx.env[bindings[scope]], scope, actor),
     },

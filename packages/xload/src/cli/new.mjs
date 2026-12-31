@@ -45,6 +45,7 @@ const EMPTY_APP = `import { createApp, definePage, html } from "xload";
 
 const home = definePage({
   path: "/",
+  who: "anyone",
   render: () => html\`<h1>Hello from Xload</h1><p>Edit app.mjs to start.</p>\`,
 });
 

@@ -1,0 +1,630 @@
+// Copyright 2026 ItsWempo
+//
+// This file is part of Project Xload.
+//
+// Project Xload is free software: you can redistribute it and/or modify it
+// under the terms of the GNU Affero General Public License as published by
+// the Free Software Foundation, either version 3 of the License, or
+// (at your option) any later version.
+//
+// This program is distributed in the hope that it will be useful, but
+// WITHOUT ANY WARRANTY; without even the implied warranty of
+// MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+// GNU Affero General Public License for more details.
+//
+// You should have received a copy of the
+// GNU Affero General Public License along with this program.  If not,
+// see <https://www.gnu.org/licenses/>.
+// SPDX-License-Identifier: AGPL-3.0-or-later
+// SPDX-FileCopyrightText: 2026 ItsWempo
+
+// Project Experience: tables that say who may read and change them.
+//
+//   export const notes = defineTable("notes", {
+//     columns: { owner_id: author(), title: text({ max: 120 }), body: text({ max: 5000 }) },
+//     read: "author", create: "member", update: "author", delete: "author",
+//   });
+//
+// A table without all four rules throws as soon as it is defined, so the app
+// doesn't start. Handlers reach rows through ctx.table(notes): get, list,
+// count, tally, create, update, remove. Each one adds the rules to its SQL.
+import { randomToken, nowSeconds } from "./crypto.mjs";
+import { HttpError } from "./http.mjs";
+import { FILE_TYPES, sniffFile } from "./files.mjs";
+import { ACTIONS, Binder, FALSE, RuleCompiler, andSql, checkRuleColumns, describeRule, openToMembers, orSql, parseRule } from "./rules.mjs";
+
+const NAME = /^[a-z][a-z0-9_]{0,40}$/;
+const SQL_WORDS = new Set(("all and as by case check default delete desc asc distinct drop else end exists from group having in index insert into is join "
+  + "key left like limit not null offset on or order primary references select set table then to transaction trigger union unique update using values when where with").split(" "));
+const PRIVATE_NAMES = /(^|_)(pass(word|code)?|secret|token|api_?key|pin|email|phone|mobile|address|birth(day|date)?|dob|iban|card|ssn|salary|ip)(_|$)/;
+const MAX_LIMIT = 100;
+const MAX_OFFSET = 10_000;
+
+const bad = (name, wants) => new HttpError(400, `${name}: ${wants}`, { code: "bad_field" });
+
+// --- column types ------------------------------------------------------------------
+
+const COMMON = ["optional", "default", "unique", "read", "write"];
+
+function column(type, sql, options, extra, own = []) {
+  for (const key of Object.keys(options)) {
+    if (!COMMON.includes(key) && !own.includes(key)) throw new TypeError(`${type}(): unknown option "${key}"`);
+  }
+  return Object.freeze({
+    type, sql, optional: options.optional === true, hasDefault: options.default !== undefined, default: options.default,
+    unique: options.unique === true, search: options.search === true,
+    read: options.read === undefined ? null : parseRule(options.read, `${type}() read`),
+    write: options.write === undefined ? null : parseRule(options.write, `${type}() write`),
+    fixed: false, standsAlone: false, fromDb: (value) => value, toDb: (value) => value, ...extra,
+  });
+}
+
+function textColumn(type, options, { max, min, wants, test = () => true, clean = (value) => value.trim() }) {
+  return column(type, "TEXT", options, {
+    max,
+    parse(value, name) {
+      if (typeof value !== "string") throw bad(name, "send text");
+      const result = clean(value);
+      if (result.length < min || result.length > max || !test(result)) throw bad(name, wants);
+      return result;
+    },
+    toDb(value) {
+      if (typeof value !== "string") throw bad(type, "text expected");
+      return value;
+    },
+  }, ["max", "min", "search", "multiline"]);
+}
+
+export function text(options = {}) {
+  const { max = 200, min = 1 } = options;
+  if (!Number.isInteger(max) || max < 1 || max > 500_000) throw new TypeError("text({ max }) is 1 to 500000");
+  return textColumn("text", options, { max, min, wants: `needs ${min} to ${max} characters` });
+}
+
+export function link(options = {}) {
+  return textColumn("link", options, {
+    max: options.max ?? 2000, min: 1, wants: "needs a web address that starts with https:// or http://",
+    test: (value) => /^https?:\/\/[^\s"'<>\\]+$/i.test(value) && URL.canParse(value),
+  });
+}
+
+export function email(options = {}) {
+  if (options.read === undefined) throw new TypeError('email(): say who may read it, like email({ read: "author" })');
+  return textColumn("email", options, { max: 254, min: 3, wants: "needs an email address", test: (value) => /^[^\s@<>"]+@[^\s@<>"]+\.[^\s@<>"]+$/.test(value) });
+}
+
+// A calendar day, "2027-03-09".
+export function day(options = {}) {
+  return textColumn("day", options, {
+    max: 10, min: 10, wants: "needs a date like 2027-03-09",
+    test: (value) => /^\d{4}-\d\d-\d\d$/.test(value) && !Number.isNaN(Date.parse(value)) && new Date(value).toISOString().startsWith(value),
+  });
+}
+
+export function oneOf(choices, options = {}) {
+  if (!Array.isArray(choices) || choices.length === 0 || choices.some((item) => typeof item !== "string")) throw new TypeError('oneOf(["open", "done"]) needs a list of words');
+  const list = Object.freeze([...choices]);
+  const check = (value, name) => {
+    if (!list.includes(value)) throw bad(name, "needs to be one of: " + list.join(", "));
+    return value;
+  };
+  return column("oneOf", "TEXT", options, { choices: list, parse: check, toDb: (value) => check(value, "value") });
+}
+
+function numberColumn(type, sql, options, isRight, wants) {
+  const { min = -Number.MAX_SAFE_INTEGER, max = Number.MAX_SAFE_INTEGER } = options;
+  const check = (value, name) => {
+    const number = typeof value === "string" && /^-?\d+(\.\d+)?$/.test(value.trim()) ? Number(value) : value;
+    if (typeof number !== "number" || !isRight(number) || number < min || number > max) {
+      throw bad(name, `needs ${wants}${options.min !== undefined || options.max !== undefined ? ` from ${options.min ?? "any"} to ${options.max ?? "any"}` : ""}`);
+    }
+    return number;
+  };
+  return column(type, sql, options, { parse: check, toDb: (value) => check(value, "value") }, ["min", "max"]);
+}
+export const integer = (options = {}) => numberColumn("integer", "INTEGER", options, Number.isSafeInteger, "a whole number");
+export const number = (options = {}) => numberColumn("number", "REAL", options, Number.isFinite, "a number");
+
+const YES = new Set([true, "true", "on", "1", 1]);
+const NO = new Set([false, "false", "off", "0", 0]);
+export function flag(options = {}) {
+  const check = (value, name) => {
+    if (YES.has(value)) return 1;
+    if (NO.has(value)) return 0;
+    throw bad(name, "needs true or false");
+  };
+  return column("flag", "INTEGER", { default: false, ...options }, { parse: check, toDb: (value) => check(value, "value"), fromDb: (value) => value === 1 });
+}
+
+const ID = /^[A-Za-z0-9_-]{1,64}$/;
+const parseId = (value, name) => {
+  const id = typeof value === "number" && Number.isSafeInteger(value) ? String(value) : value;
+  if (typeof id !== "string" || !ID.test(id)) throw bad(name, "needs an id");
+  return id;
+};
+
+// ref("projects"): the row belongs to a row in another table. Two things come
+// with it: you can't attach to a row you can't read, and a row is hidden from
+// everyone its parent is hidden from. standsAlone: "why" turns off the second.
+export function ref(table, options = {}) {
+  if (typeof table !== "string" || !NAME.test(table)) throw new TypeError('ref("projects") needs a table name');
+  if (options.standsAlone !== undefined && (typeof options.standsAlone !== "string" || options.standsAlone.length < 5)) {
+    throw new TypeError(`ref("${table}"): standsAlone is the reason, like standsAlone: "an order stays after the product goes"`);
+  }
+  return column("ref", "TEXT", options, { table, standsAlone: options.standsAlone ?? false, parse: parseId, toDb: (value) => parseId(value, table) }, ["standsAlone"]);
+}
+
+// person(): some other person's id. author(): whoever made the row; Xload
+// fills it in and it never changes.
+export const person = (options = {}) => column("person", "TEXT", options, { parse: parseId, toDb: (value) => parseId(value, "person") });
+export const author = (options = {}) => column("author", "TEXT", options, { fixed: true, parse: parseId, toDb: (value) => parseId(value, "author") });
+
+// created() / updated(): seconds since 1970, filled in by Xload.
+export const created = (options = {}) => column("created", "INTEGER", options, { fixed: true, toDb: Number });
+export const updated = (options = {}) => column("updated", "INTEGER", options, { fixed: true, toDb: Number });
+
+// file({ types, maxBytes }): a picture or PDF, kept in D1 (no credit card
+// needed, unlike R2) and served only to people who may read this column.
+export function file(options = {}) {
+  const { types = ["image/png", "image/jpeg", "image/gif", "image/webp"], maxBytes = 1_000_000 } = options;
+  for (const type of types) if (!FILE_TYPES.has(type)) throw new TypeError(`file(): "${type}" isn't one of ${[...FILE_TYPES].join(", ")}`);
+  if (!Number.isInteger(maxBytes) || maxBytes < 1 || maxBytes > 1_800_000) throw new TypeError("file({ maxBytes }) is 1 to 1800000 (a D1 row holds 2 MB)");
+  return column("file", "TEXT", options, { types, maxBytes, toDb: String }, ["types", "maxBytes"]);
+}
+
+const ID_COLUMN = column("id", "TEXT", {}, { fixed: true, parse: parseId, toDb: (value) => parseId(value, "id") });
+
+// --- tables --------------------------------------------------------------------------
+
+export function defineTable(name, spec) {
+  if (typeof name !== "string" || !NAME.test(name) || SQL_WORDS.has(name) || /^(xload|sqlite|d1)_/.test(name)) throw new TypeError(`Bad table name "${name}": use lower-case letters, digits and _`);
+  if (!spec || typeof spec !== "object") throw new TypeError(`defineTable("${name}") needs { columns, read, create, update, delete }`);
+  const known = new Set(["columns", ...ACTIONS, "tally", "unique", "index", "api", "openJoin"]);
+  for (const key of Object.keys(spec)) if (!known.has(key)) throw new TypeError(`table ${name}: unknown option "${key}"`);
+  const missing = ACTIONS.filter((action) => spec[action] === undefined);
+  if (missing.length > 0) {
+    throw new TypeError(`table ${name} doesn't say who may ${missing.join(", ")}. Add ${missing.map((action) => `${action}: "..."`).join(", ")}. The app won't start without it.`);
+  }
+  const rules = Object.freeze(Object.fromEntries(ACTIONS.map((action) => [action, parseRule(spec[action], `table ${name}, ${action}`)])));
+  const columns = { id: ID_COLUMN };
+  for (const [key, value] of Object.entries(spec.columns ?? {})) {
+    if (!NAME.test(key) || SQL_WORDS.has(key) || key === "id" || key === "can" || key.endsWith("_name") && Object.hasOwn(spec.columns, key.slice(0, -5))) throw new TypeError(`table ${name}: bad column name "${key}"`);
+    if (typeof value?.type !== "string") throw new TypeError(`table ${name}: column ${key} needs a type, like text()`);
+    if (value.read === null && PRIVATE_NAMES.test(key) && openToMembers(rules.read)) {
+      throw new TypeError(`table ${name}: "${key}" looks private and every member can read this table. Say who may read it, like ${value.type}({ read: "author" }).`);
+    }
+    columns[key] = value;
+  }
+  const authors = Object.keys(columns).filter((key) => columns[key].type === "author");
+  if (authors.length > 1) throw new TypeError(`table ${name}: only one author() column`);
+  if (authors.length === 1 && rules.create.op === "word" && rules.create.word === "anyone") throw new TypeError(`table ${name}: guests may create rows, so there is no author. Use create: "member", or drop the author() column.`);
+  const has = (key) => {
+    if (!Object.hasOwn(columns, key)) throw new TypeError(`table ${name}: no column "${key}"`);
+    return key;
+  };
+  const sets = (list) => Object.freeze((list ?? []).map((set) => Object.freeze([].concat(set).map(has))));
+  const tally = spec.tally === undefined ? null : Object.freeze({
+    who: parseRule(spec.tally?.who, `table ${name}, tally.who`), by: Object.freeze([].concat(spec.tally?.by ?? []).map(has)),
+  });
+  if (spec.openJoin !== undefined && (typeof spec.openJoin !== "string" || spec.openJoin.length < 5)) throw new TypeError(`table ${name}: openJoin is the reason, in words`);
+  if (spec.api !== undefined && !/^\/api\/[a-z0-9/_-]+$/.test(spec.api)) throw new TypeError(`table ${name}: api looks like "/api/${name}"`);
+  return Object.freeze({
+    kind: "table", name, columns: Object.freeze(columns), rules, tally, author: authors[0] ?? null,
+    refs: Object.freeze(Object.keys(columns).filter((key) => columns[key].type === "ref")),
+    files: Object.freeze(Object.keys(columns).filter((key) => columns[key].type === "file")),
+    unique: sets(spec.unique), index: sets(spec.index), api: spec.api ?? null, openJoin: spec.openJoin ?? null,
+  });
+}
+
+// checkTables(list) -> Map(name -> table). Throws on anything the rules can't
+// be worked out for, so a mistake stops the app instead of opening a row.
+export function checkTables(list) {
+  const tables = new Map();
+  for (const table of list) {
+    if (table?.kind !== "table") throw new TypeError("tables: use defineTable(...)");
+    if (tables.has(table.name)) throw new TypeError(`Two tables are called ${table.name}`);
+    tables.set(table.name, table);
+  }
+  for (const table of tables.values()) {
+    for (const action of ACTIONS) checkRuleColumns(table.rules[action], table, tables, `table ${table.name}, ${action}`);
+    if (table.tally) checkRuleColumns(table.tally.who, table, tables, `table ${table.name}, tally`);
+    for (const [name, item] of Object.entries(table.columns)) {
+      if (item.type === "ref" && !tables.has(item.table)) throw new TypeError(`table ${table.name}: ${name} points at unknown table "${item.table}"`);
+      for (const side of ["read", "write"]) if (item[side]) checkRuleColumns(item[side], table, tables, `table ${table.name}, column ${name} ${side}`);
+    }
+  }
+  const visit = (table, trail) => {
+    if (trail.includes(table.name)) {
+      throw new TypeError(`Tables point at each other in a circle (${[...trail, table.name].join(" -> ")}), so nobody can say who may read them. `
+        + 'Break it with ref(..., { standsAlone: "why" }).');
+    }
+    const inherited = new Set();
+    const collect = (rule) => {
+      if (rule.op === "inherit") inherited.add(rule.column);
+      for (const inner of rule.rules ?? (rule.then ? [rule.then] : [])) collect(inner);
+    };
+    for (const action of ACTIONS) collect(table.rules[action]);
+    for (const name of table.refs) {
+      if (table.columns[name].standsAlone && !inherited.has(name)) continue;
+      visit(tables.get(table.columns[name].table), [...trail, table.name]);
+    }
+  };
+  for (const table of tables.values()) visit(table, []);
+  return tables;
+}
+
+// --- SQL for the tables themselves -----------------------------------------------------
+
+const sqlDefault = (item) => (typeof item.default === "string" ? "'" + item.default.replace(/'/g, "''") + "'" : String(Number(item.default)));
+
+export function columnSql(name, item) {
+  const parts = [name, item.sql];
+  if (name === "id") return "id TEXT PRIMARY KEY";
+  if (!item.optional) parts.push("NOT NULL");
+  if (item.hasDefault) parts.push("DEFAULT " + sqlDefault(item));
+  if (item.type === "ref") parts.push(`REFERENCES ${item.table}(id) ON DELETE ${item.optional ? "SET NULL" : "CASCADE"}`);
+  return parts.join(" ");
+}
+
+export const FILES_SQL = `CREATE TABLE IF NOT EXISTS xload_files (
+  id TEXT PRIMARY KEY,
+  type TEXT NOT NULL,
+  bytes BLOB NOT NULL
+);
+`;
+
+const fileTriggers = (table, name) => `CREATE TRIGGER IF NOT EXISTS ${table.name}_${name}_gone AFTER DELETE ON ${table.name} BEGIN
+  DELETE FROM xload_files WHERE id = OLD.${name};
+END;
+CREATE TRIGGER IF NOT EXISTS ${table.name}_${name}_swap AFTER UPDATE OF ${name} ON ${table.name} WHEN OLD.${name} IS NOT NEW.${name} BEGIN
+  DELETE FROM xload_files WHERE id = OLD.${name};
+END;
+`;
+
+function indexSql(table, only = null) {
+  const wanted = [
+    ...Object.entries(table.columns).filter(([, item]) => item.unique).map(([name]) => [true, [name]]),
+    ...table.unique.map((set) => [true, set]),
+    ...Object.entries(table.columns).filter(([, item]) => ["ref", "person", "author"].includes(item.type)).map(([name]) => [false, [name]]),
+    ...table.index.map((set) => [false, set]),
+  ].filter(([, set]) => only === null || set.some((name) => only.includes(name)));
+  const lines = wanted.map(([unique, set]) => `CREATE ${unique ? "UNIQUE " : ""}INDEX IF NOT EXISTS ${table.name}_${set.join("_")}${unique ? "_one" : ""} ON ${table.name} (${set.join(", ")});\n`);
+  return [...new Set(lines)].join("");
+}
+
+export function tableSql(table) {
+  return (table.files.length > 0 ? FILES_SQL : "")
+    + `CREATE TABLE IF NOT EXISTS ${table.name} (\n  ${Object.entries(table.columns).map(([name, item]) => columnSql(name, item)).join(",\n  ")}\n);\n`
+    + indexSql(table) + table.files.map((name) => fileTriggers(table, name)).join("");
+}
+
+// addColumnsSql(table, have): the ALTERs for columns added since `have`.
+export function addColumnsSql(table, have) {
+  const added = Object.keys(table.columns).filter((name) => !have.includes(name));
+  if (added.length === 0) return "";
+  for (const name of added) {
+    const item = table.columns[name];
+    if (!item.optional && (!item.hasDefault || item.type === "ref")) {
+      throw new Error(`table ${table.name}: the new column ${name} must be optional or have a default, because rows may already exist.`);
+    }
+  }
+  const files = added.filter((name) => table.columns[name].type === "file");
+  return (files.length > 0 ? FILES_SQL : "") + added.map((name) => `ALTER TABLE ${table.name} ADD COLUMN ${columnSql(name, table.columns[name])};\n`).join("")
+    + indexSql(table, added) + files.map((name) => fileTriggers(table, name)).join("");
+}
+
+// --- filters --------------------------------------------------------------------------------
+
+// Comparisons are made with these functions, never with an object from a
+// request: { price: { gt: 0 } } out of someone's JSON is refused.
+class Compare {
+  constructor(sql, value) {
+    Object.assign(this, { sql, value });
+  }
+}
+export const above = (value) => new Compare(">", value);
+export const atLeast = (value) => new Compare(">=", value);
+export const below = (value) => new Compare("<", value);
+export const atMost = (value) => new Compare("<=", value);
+export const not = (value) => new Compare("IS NOT", value);
+
+const isBlob = (value) => typeof Blob !== "undefined" && value instanceof Blob;
+
+// tableAccess({ db, viewer, tables, people, readOnly, bypass }) -> ctx.table
+export function tableAccess({ db, viewer = null, tables, people = null, readOnly = false, bypass = false }) {
+  const find = (wanted) => {
+    const table = tables.get(typeof wanted === "string" ? wanted : wanted?.name);
+    if (!table || (typeof wanted !== "string" && wanted !== table)) throw new TypeError("ctx.table() needs a table from createApp({ tables: [...] })");
+    return table;
+  };
+
+  return (wanted) => {
+    const table = find(wanted);
+    const stored = (name) => "t." + name;
+    const compiler = () => new RuleCompiler({ tables, viewer, binder: new Binder() });
+    const rowRule = (compile, action, column = stored) => (bypass ? "1" : compile.row(table, action, column));
+
+    const columnOf = (name) => {
+      if (typeof name !== "string" || !Object.hasOwn(table.columns, name)) throw bad(String(name), "there's no such field");
+      return table.columns[name];
+    };
+
+    // What this viewer sees of a column: the value, or NULL when a column rule
+    // hides it. Filters, search and sorting use the same expression, so a
+    // hidden value can't be guessed by asking about it.
+    const seen = (compile, name) => {
+      const item = table.columns[name];
+      if (!item.read || bypass) return stored(name);
+      const rule = compile.rule(item.read, table, stored, "read");
+      return rule === "1" ? stored(name) : rule === FALSE ? "NULL" : `CASE WHEN ${rule} THEN ${stored(name)} END`;
+    };
+
+    function filterSql(compile, where = {}) {
+      if (where === null || typeof where !== "object" || Array.isArray(where)) throw new TypeError("where is an object of columns and values");
+      const parts = [];
+      for (const [name, raw] of Object.entries(where)) {
+        const item = columnOf(name);
+        const sql = seen(compile, name);
+        if (raw === undefined) throw bad(name, "needs a value");
+        const one = (value) => {
+          if (value !== null && !["string", "number", "boolean"].includes(typeof value)) throw bad(name, "needs a plain value");
+          return value === null ? null : ["text", "link", "email", "day"].includes(item.type) ? item.toDb(value) : (item.parse ?? item.toDb)(value, name);
+        };
+        if (Array.isArray(raw)) parts.push(`${sql} IN (SELECT value FROM json_each(${compile.binder.add(JSON.stringify(raw.map(one)))}))`);
+        else if (raw instanceof Compare) {
+          const value = one(raw.value);
+          if (value === null && raw.sql !== "IS NOT") throw bad(name, "needs a value");
+          // Never let NOT answer for a value the viewer can't see.
+          parts.push(andSql([rowSees(compile, name), `${sql} ${raw.sql} ${value === null ? "NULL" : compile.binder.add(value)}`]));
+        } else {
+          const value = one(raw);
+          parts.push(value === null ? andSql([rowSees(compile, name), `${sql} IS NULL`]) : `${sql} = ${compile.binder.add(value)}`);
+        }
+      }
+      return parts;
+    }
+    const rowSees = (compile, name) => {
+      const item = table.columns[name];
+      return !item.read || bypass ? "1" : compile.rule(item.read, table, stored, "read");
+    };
+
+    function searchSql(compile, search) {
+      const word = typeof search === "string" ? search.trim().toLowerCase().slice(0, 100) : "";
+      if (!word) return "1";
+      const names = Object.keys(table.columns).filter((name) => table.columns[name].search);
+      if (names.length === 0) throw new TypeError(`table ${table.name}: mark the columns people may search with text({ search: true })`);
+      return orSql(names.map((name) => `instr(lower(${seen(compile, name)}), ${compile.binder.add(word)}) > 0`));
+    }
+
+    function orderSql(compile, order) {
+      const list = [].concat(order ?? (table.columns.created_at?.type === "created" ? "-created_at" : "id"));
+      const parts = list.map((entry) => {
+        const down = String(entry).startsWith("-");
+        const name = down ? entry.slice(1) : entry;
+        columnOf(name);
+        return `${seen(compile, name)}${table.columns[name].type === "text" ? " COLLATE NOCASE" : ""}${down ? " DESC" : ""}`;
+      });
+      return [...parts, String(list[0]).startsWith("-") ? "t.rowid DESC" : "t.rowid"].join(", ");
+    }
+
+    function selectSql(compile, { can = false, names = false } = {}) {
+      const parts = Object.keys(table.columns).map((name) => (seen(compile, name) === stored(name) ? stored(name) : `${seen(compile, name)} AS ${name}`));
+      if (names && people) {
+        for (const [name, item] of Object.entries(table.columns)) {
+          if (item.type === "person" || item.type === "author") {
+            parts.push(`(SELECT who.${people.name} FROM ${people.table} who WHERE who.${people.id} = ${seen(compile, name)}) AS ${name}_name`);
+          }
+        }
+      }
+      if (can) for (const action of ["update", "delete"]) parts.push(`${bypass ? "1" : compile.rule(table.rules[action], table, stored, action)} AS can_${action}`);
+      return parts.join(", ");
+    }
+
+    function shape(row, { can = false } = {}) {
+      const result = {};
+      for (const [name, item] of Object.entries(table.columns)) {
+        const value = row[name] ?? null;
+        result[name] = value === null ? null : item.type === "file" ? `/files/${table.name}/${row.id}/${name}?v=${value.slice(0, 8)}` : item.fromDb(value);
+        if (`${name}_name` in row) result[`${name}_name`] = row[`${name}_name`];
+      }
+      if (can) result.can = { update: row.can_update === 1, delete: row.can_delete === 1 };
+      return result;
+    }
+
+    const query = async (compile, sql) => (await compile.binder.prepare(db, sql).all()).results ?? [];
+
+    async function list({ where, search, order, limit = 50, page = 1, can = false, names = false } = {}) {
+      const size = Math.min(Math.max(Math.trunc(Number(limit)) || 50, 1), MAX_LIMIT);
+      const offset = Math.min(Math.max((Math.trunc(Number(page)) || 1) - 1, 0) * size, MAX_OFFSET);
+      const compile = compiler();
+      const rule = andSql([rowRule(compile, "read"), ...filterSql(compile, where), searchSql(compile, search)]);
+      if (rule === FALSE) return [];
+      const rows = await query(compile, `SELECT ${selectSql(compile, { can, names })} FROM ${table.name} t WHERE ${rule} ORDER BY ${orderSql(compile, order)} LIMIT ${size} OFFSET ${offset}`);
+      return rows.map((row) => shape(row, { can }));
+    }
+
+    async function get(id, options = {}) {
+      if (typeof id !== "string" && typeof id !== "number") return null;
+      return (await list({ ...options, where: { ...options.where, id: ID.test(String(id)) ? String(id) : "-" }, limit: 1, page: 1 }))[0] ?? null;
+    }
+
+    async function count(where, { search } = {}) {
+      const compile = compiler();
+      const rule = andSql([rowRule(compile, "read"), ...filterSql(compile, where), searchSql(compile, search)]);
+      return rule === FALSE ? 0 : Number((await query(compile, `SELECT COUNT(*) AS n FROM ${table.name} t WHERE ${rule}`))[0].n);
+    }
+
+    // tally(where, by): how many, for people who may not see the rows
+    // themselves ("3 seats taken"). Only the columns named in the table's
+    // tally.by can be asked about, or it would tell who is in there.
+    async function tally(where = {}, by = null) {
+      if (!table.tally) throw new TypeError(`table ${table.name}: add tally: { who: "anyone", by: ["..."] } to publish counts`);
+      for (const name of [...Object.keys(where), ...(by === null ? [] : [by])]) {
+        if (!table.tally.by.includes(name)) throw new TypeError(`table ${table.name}: tally can't be asked about ${name}; add it to tally.by if everyone may know`);
+      }
+      const compile = compiler();
+      const own = bypass ? "1" : compile.rule(table.tally.who, table, stored, "read");
+      const parents = bypass ? [] : table.refs.filter((name) => !table.columns[name].standsAlone).map((name) => compile.visibleParent(table, name, stored));
+      const rule = andSql([own, ...parents, ...filterSql(compile, where)]);
+      if (by === null) return rule === FALSE ? 0 : Number((await query(compile, `SELECT COUNT(*) AS n FROM ${table.name} t WHERE ${rule}`))[0].n);
+      if (rule === FALSE) return {};
+      const rows = await query(compile, `SELECT t.${by} AS value, COUNT(*) AS n FROM ${table.name} t WHERE ${rule} GROUP BY t.${by} LIMIT 1000`);
+      return Object.fromEntries(rows.map((row) => [row.value, Number(row.n)]));
+    }
+
+    function mayWrite() {
+      if (readOnly) throw new Error(`table ${table.name}: a GET request can't change data. Use a post, put, patch or del route.`);
+    }
+
+    const refuse = () => (viewer
+      ? new HttpError(403, "You can't do that.", { code: "forbidden" })
+      : new HttpError(401, "Sign in first.", { code: "signin_required" }));
+
+    // Checks the values someone sent. Returns { values, files }.
+    async function clean(input, isNew) {
+      if (input === null || typeof input !== "object" || Array.isArray(input)) throw bad(table.name, "needs named fields");
+      const values = {};
+      const files = [];
+      for (const [name, raw] of Object.entries(input)) {
+        const item = columnOf(name);
+        if (item.fixed && !(bypass && item.type === "author" && isNew)) throw bad(name, "can't be set");
+        if (raw === undefined) continue;
+        if (item.type === "file") {
+          if (raw === null || (isBlob(raw) && raw.size === 0)) values[name] = null;
+          else {
+            const found = await sniffFile(raw, item, (wants) => bad(name, wants));
+            const id = randomToken(16);
+            files.push({ name, id, ...found });
+            values[name] = id;
+          }
+        } else values[name] = raw === null || (raw === "" && item.optional) ? null : item.parse(raw, name);
+        if (values[name] === null && !item.optional) throw bad(name, "is needed");
+      }
+      return { values, files };
+    }
+
+    // Both halves of a write: may this person set these columns, and may they
+    // point the row at those rows and people?
+    function writeRules(compile, values, column) {
+      const parts = [];
+      for (const [name, value] of Object.entries(values)) {
+        const item = table.columns[name];
+        if (item.write && !bypass) {
+          const rule = compile.rule(item.write, table, column, "update");
+          if (rule === FALSE) throw new HttpError(viewer ? 403 : 401, `You can't set ${name}.`, { code: "forbidden_field" });
+          parts.push(rule);
+        }
+        if (value === null) continue;
+        if (item.type === "ref" && !bypass) parts.push(compile.parent(table, name, (inner) => (inner === name ? compile.binder.add(value) : column(inner)), "read"));
+        if (item.type === "person" && people) parts.push(`EXISTS (SELECT 1 FROM ${people.table} WHERE ${people.id} = ${compile.binder.add(value)})`);
+      }
+      return parts;
+    }
+
+    async function write(statements) {
+      try {
+        const results = await db.batch(statements);
+        return Number(results[0]?.meta?.changes ?? 0) > 0;
+      } catch (error) {
+        const message = String(error?.message ?? error);
+        if (/UNIQUE constraint failed/i.test(message)) throw new HttpError(409, "That one already exists.", { code: "already_exists" });
+        if (/FOREIGN KEY constraint failed/i.test(message)) throw refuse();
+        throw error;
+      }
+    }
+
+    const fileStatements = (files, id) => files.map((item) => db.prepare(
+      `INSERT INTO xload_files (id, type, bytes) SELECT ?1, ?2, ?3 WHERE EXISTS (SELECT 1 FROM ${table.name} WHERE id = ?4 AND ${item.name} = ?1)`,
+    ).bind(item.id, item.type, item.bytes, id));
+
+    async function create(input) {
+      mayWrite();
+      const { values, files } = await clean(input, true);
+      const id = randomToken(12);
+      const row = { id };
+      for (const [name, item] of Object.entries(table.columns)) {
+        if (name === "id") continue;
+        if (item.type === "author" && values[name] === undefined) {
+          if (!viewer) throw refuse();
+          row[name] = viewer.id;
+        } else if (item.type === "created" || item.type === "updated") row[name] = nowSeconds();
+        else if (Object.hasOwn(values, name)) row[name] = values[name];
+        else if (item.hasDefault) row[name] = item.parse(item.default, name);
+        else if (item.optional) row[name] = null;
+        else throw bad(name, "is needed");
+      }
+      const compile = compiler();
+      const column = (name) => (row[name] === null ? "NULL" : compile.binder.add(row[name]));
+      const names = Object.keys(row);
+      const selected = names.map(column);
+      const rule = andSql([bypass ? "1" : compile.rule(table.rules.create, table, column, "create"), ...writeRules(compile, values, column)]);
+      if (rule === FALSE) throw refuse();
+      const done = await write([
+        compile.binder.prepare(db, `INSERT INTO ${table.name} (${names.join(", ")}) SELECT ${selected.join(", ")} WHERE ${rule}`),
+        ...fileStatements(files, id),
+      ]);
+      if (!done) throw refuse();
+      return id;
+    }
+
+    // Couldn't change it: 404 when they can't even see it, else 403.
+    async function explain(id) {
+      throw (await get(id)) ? refuse() : new HttpError(404, "Couldn't find that.", { code: "not_found" });
+    }
+
+    async function update(id, input) {
+      mayWrite();
+      const { values, files } = await clean(input, false);
+      if (Object.keys(values).length === 0) throw bad(table.name, "send at least one field to change");
+      const compile = compiler();
+      const after = (name) => (!Object.hasOwn(values, name) ? stored(name) : values[name] === null ? "NULL" : compile.binder.add(values[name]));
+      const moved = Object.keys(values).some((name) => ["ref", "person"].includes(table.columns[name].type));
+      const rule = andSql([
+        `t.id = ${compile.binder.add(parseId(id, "id"))}`, rowRule(compile, "update"), ...writeRules(compile, values, stored),
+        // The row has to be theirs to change after the move as well.
+        moved && !bypass ? compile.rule(table.rules.update, table, after, "update", true) : "1",
+      ]);
+      const sets = Object.keys(values).map((name) => `${name} = ${after(name)}`);
+      for (const [name, item] of Object.entries(table.columns)) if (item.type === "updated") sets.push(`${name} = ${compile.binder.add(nowSeconds())}`);
+      if (rule === FALSE) return explain(id);
+      const done = await write([
+        compile.binder.prepare(db, `UPDATE ${table.name} AS t SET ${sets.join(", ")} WHERE ${rule}`),
+        ...fileStatements(files, id),
+      ]);
+      if (!done) await explain(id);
+    }
+
+    async function remove(id) {
+      mayWrite();
+      const compile = compiler();
+      const rule = andSql([`t.id = ${compile.binder.add(parseId(id, "id"))}`, rowRule(compile, "delete")]);
+      if (rule === FALSE) return explain(id);
+      const done = await write([compile.binder.prepare(db, `DELETE FROM ${table.name} AS t WHERE ${rule}`)]);
+      if (!done) await explain(id);
+    }
+
+    // readFile(id, column) -> { type, bytes } or null: same rules as the row.
+    async function readFile(id, name) {
+      if (!table.files.includes(name) || !ID.test(String(id))) return null;
+      const compile = compiler();
+      const rule = andSql([`t.id = ${compile.binder.add(String(id))}`, rowRule(compile, "read"), rowSees(compile, name)]);
+      if (rule === FALSE) return null;
+      const [found] = await query(compile, `SELECT f.type, f.bytes FROM ${table.name} t JOIN xload_files f ON f.id = t.${name} WHERE ${rule}`);
+      return found ? { type: found.type, bytes: new Uint8Array(found.bytes) } : null;
+    }
+
+    return Object.freeze({ get, list, count, tally, create, update, remove, readFile });
+  };
+}
+
+export const describeTable = (table) => ({
+  name: table.name,
+  ...Object.fromEntries(ACTIONS.map((action) => [action, describeRule(table.rules[action])])),
+  ...(table.tally ? { tally: `${describeRule(table.tally.who)}, by ${table.tally.by.join(", ") || "nothing"}` } : {}),
+  columns: Object.fromEntries(Object.entries(table.columns).filter(([, item]) => item.read || item.write)
+    .map(([name, item]) => [name, { ...(item.read ? { read: describeRule(item.read) } : {}), ...(item.write ? { write: describeRule(item.write) } : {}) }])),
+  notes: [
+    ...table.refs.filter((name) => table.columns[name].standsAlone).map((name) => `${name} stands alone: ${table.columns[name].standsAlone}`),
+    ...(table.openJoin ? [`joining is open: ${table.openJoin}`] : []),
+  ],
+});

@@ -42,6 +42,7 @@ import { createApp, definePage, html } from "xload";
 
 const home = definePage({
   path: "/",
+  who: "anyone",
   title: "Home",
   render: () => html`<h1>Hello!</h1>`,
 });

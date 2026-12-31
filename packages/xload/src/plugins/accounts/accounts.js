@@ -22,7 +22,7 @@
 // forms as JSON through Frontload's api() and wires the sign-out button.
 import { api } from "frontload";
 
-const ENDPOINTS = { signin: "/api/accounts/signin", setup: "/api/accounts/setup" };
+const ENDPOINTS = { signin: "/api/accounts/signin", setup: "/api/accounts/setup", signup: "/api/accounts/signup" };
 
 function showError(form, message) {
   const box = form.querySelector(".xload-form-error");
