@@ -21,21 +21,22 @@
 // Project Xload: the JSON API of a table, for tables that ask for one with
 // api: "/api/notes". Nothing here decides who may do what: ctx.table() does.
 //
-//   GET    /api/notes          { items }   ?page= &limit= &order=-created_at &q=words &total=1 &<column>=value
+//   GET    /api/notes          { items, total }   ?page= &limit=20 &sort=-created_at &q=words &<column>=value (total=0 skips the count)
 //   GET    /api/notes/:id      { item }
 //   POST   /api/notes          201 { id }  JSON, or multipart/form-data with files
 //   PATCH  /api/notes/:id      { ok: true }
 //   DELETE /api/notes/:id      { ok: true }
 import { HttpError, fileHeaders, json, readForm, securityHeaders } from "@xload/experience";
 
-const OPTIONS = new Set(["page", "limit", "order", "q", "total"]);
+const OPTIONS = new Set(["page", "limit", "order", "sort", "q", "total"]);
 
 function readQuery(params) {
   const where = {};
+  const order = params.get("sort") ?? params.get("order");
   for (const [name, value] of params) if (!OPTIONS.has(name)) where[name] = value;
   return {
-    where, search: params.get("q") ?? undefined, page: params.get("page") ?? undefined, limit: params.get("limit") ?? undefined,
-    order: params.get("order") ? params.get("order").split(",") : undefined,
+    where, search: params.get("q") ?? undefined, page: params.get("page") ?? undefined, limit: params.get("limit") ?? 20,
+    order: order ? order.split(",") : undefined,
   };
 }
 
@@ -52,7 +53,7 @@ export function addTableRoutes(router, table) {
       const { where, ...options } = readQuery(ctx.url.searchParams);
       const rows = ctx.table(table);
       const items = await rows.list({ ...options, where, names: true });
-      return json(ctx.url.searchParams.has("total") ? { items, total: await rows.count(where, options) } : { items });
+      return json(ctx.url.searchParams.get("total") !== "0" ? { items, total: await rows.count(where, options) } : { items });
     });
     router.get(table.api + "/:id", anyone, async (ctx) => {
       const item = await ctx.table(table).get(ctx.params.id, { names: true, can: true });

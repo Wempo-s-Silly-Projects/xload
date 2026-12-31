@@ -28,7 +28,7 @@ import {
   accounts, client, makeEnv, startApp,
 } from "./helpers.mjs";
 import {
-  among, author, created, createApp, d1, defineModule, defineTable, definePage, email, every, file, flag, html, inherit, integer, json, link, not, oneOf, person,
+  among, author, countOf, created, createApp, d1, defineModule, defineTable, definePage, email, every, file, flag, html, inherit, integer, json, link, not, oneOf, person,
   number, parentIs, personIn, rateLimits, ref, sessions, text, time, updated, when,
 } from "../packages/xload/src/index.mjs";
 
@@ -473,4 +473,63 @@ test("what you wrote can still be taken back after you lose sight of it, and onl
   assert.equal(await bob.status("PATCH", "/api/words/" + id, { words: "hi" }), 404);
   assert.equal(await cid.status("DELETE", "/api/words/" + id), 404);
   await bob.ok("DELETE", "/api/words/" + id);
+});
+
+test("field names may be camelCase, and a private-looking one is still caught", async () => {
+  assert.throws(() => defineTable("a", { ...open, columns: { owner_id: author(), homeAddress: text() } }), /looks private/);
+  assert.throws(() => defineTable("a", { ...open, columns: { owner_id: author(), apiKey: text() } }), /looks private/);
+  assert.throws(() => defineTable("a", { ...open, columns: { owner_id: author(), petId: text(), petid: text() } }), /same name/);
+  const { ann } = await people({ tables: [defineTable("pets", { ...open, api: "/api/pets", columns: { ownerId: author(), petName: text(), addedAt: created() } })] });
+  for (const petName of ["Rex", "Bo"]) await ann.ok("POST", "/api/pets", { petName });
+  assert.deepEqual((await ann.ok("GET", "/api/pets")).items.map((item) => item.petName), ["Bo", "Rex"]);
+  assert.equal((await ann.ok("GET", "/api/pets?petName=Rex")).total, 1);
+});
+
+test("search works without marking columns, on what this person may see; sort and total come along", async () => {
+  const { ann, bob } = await people({ tables: [defineTable("tips", { ...open, api: "/api/tips", columns: { sender_id: author(), body: text(), remark: text({ optional: true, read: "author" }), nick: text({ optional: true, search: false }) } })] });
+  await ann.ok("POST", "/api/tips", { body: "Fire downtown", remark: "hush", nick: "zed" });
+  assert.equal((await bob.ok("GET", "/api/tips?q=FIRE&sort=-body")).total, 1);
+  assert.equal((await bob.ok("GET", "/api/tips?q=hush")).total, 0);
+  assert.equal((await ann.ok("GET", "/api/tips?q=hush")).total, 1);
+  assert.equal((await ann.ok("GET", "/api/tips?q=zed")).total, 0);
+  assert.equal("total" in (await ann.ok("GET", "/api/tips?total=0")), false);
+});
+
+test("a person column can speak usernames: out, in, filters, sorting, and the rules still hold", async () => {
+  const games = defineTable("games", {
+    columns: { challenger: author({ username: true }), opponent: person({ username: true, optional: true }), secretPal: person({ username: true, optional: true, read: "author" }), note: text() },
+    read: "member", create: "member", update: personIn("opponent"), delete: "author", api: "/api/games",
+  });
+  const { ann, bob, owner } = await people({ tables: [games] });
+  const { id } = await ann.ok("POST", "/api/games", { opponent: "BOB", secretPal: "boss", note: "chess?" });
+  await bob.ok("POST", "/api/games", { note: "anyone?" });
+  const { item } = await ann.ok("GET", "/api/games/" + id);
+  assert.deepEqual([item.challenger, item.opponent, item.secretPal, "opponent_name" in item], ["ann", "bob", "boss", false]);
+  assert.equal((await bob.ok("GET", "/api/games/" + id)).item.secretPal, null);
+  assert.equal((await bob.ok("GET", "/api/games?secretPal=boss")).total, 0);
+  assert.equal((await bob.ok("GET", "/api/games?challenger=ann")).total, 1);
+  assert.equal((await bob.ok("GET", "/api/games?challenger=nobody_here")).total, 0);
+  assert.deepEqual((await bob.ok("GET", "/api/games?sort=-challenger")).items.map((row) => row.challenger), ["bob", "ann"]);
+  assert.equal(await ann.status("POST", "/api/games", { opponent: "ghost", note: "x" }), 400);
+  assert.equal(await ann.status("POST", "/api/games", { challenger: "bob", note: "x" }), 400);
+  assert.equal(await ann.status("PATCH", "/api/games/" + id, { note: "x" }), 403);
+  await bob.ok("PATCH", "/api/games/" + id, { note: "sure" });
+  assert.equal(await owner.status("PATCH", "/api/games/" + id, { note: "x" }), 403);
+});
+
+test("countOf: a number from another table in every list, only where that table publishes counts", async () => {
+  const loans = (extra) => defineTable("loans", { columns: { toolId: ref("tools"), borrower: author(), back: flag({}) }, read: "author", create: "member", update: "author", delete: "author", api: "/api/loans", ...extra });
+  const tools = defineTable("tools", { columns: { name: text(), loanCount: countOf("loans", "toolId"), outNow: countOf("loans", "toolId", { back: false }) }, read: "anyone", create: "staff", update: "staff", delete: "staff", api: "/api/tools" });
+  assert.throws(() => app({ tables: [tools, loans({})] }), /tally/);
+  assert.throws(() => app({ tables: [tools, loans({ tally: { who: "anyone", by: ["toolId"] } })] }), /tally\.by.*back|back.*tally\.by/);
+  assert.throws(() => app({ tables: [defineTable("tools", { ...open, read: when({ loanCount: 1 }), columns: { owner_id: author(), loanCount: countOf("loans", "toolId") } }), loans({ tally: { who: "anyone", by: ["toolId"] } })] }), /loanCount/);
+  const { ann, bob, guest, owner } = await people({ tables: [tools, loans({ tally: { who: "anyone", by: ["toolId", "back"] } })] });
+  const saw = await owner.ok("POST", "/api/tools", { name: "saw" });
+  await owner.ok("POST", "/api/tools", { name: "axe" });
+  const loan = await ann.ok("POST", "/api/loans", { toolId: saw.id });
+  await bob.ok("POST", "/api/loans", { toolId: saw.id });
+  await ann.ok("PATCH", "/api/loans/" + loan.id, { back: true });
+  assert.deepEqual((await guest.ok("GET", "/api/tools?sort=-loanCount")).items.map((item) => [item.name, item.loanCount, item.outNow]), [["saw", 2, 1], ["axe", 0, 0]]);
+  assert.equal((await guest.ok("GET", "/api/tools?loanCount=2")).total, 1);
+  assert.equal(await owner.status("PATCH", "/api/tools/" + saw.id, { loanCount: 9 }), 400);
 });

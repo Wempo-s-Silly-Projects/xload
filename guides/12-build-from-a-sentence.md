@@ -22,7 +22,7 @@ The app doesn't start while a table, page or route hasn't said who it's for.
 const recipes = defineTable("recipes", {
   columns: {
     cook_id: author(),                            // whoever made the row; Xload fills it in
-    title: text({ max: 120, search: true }),
+    title: text({ max: 120 }),
     published: flag({ write: "staff" }),          // only staff can set it
     phone: text({ read: ["author", "staff"] }),   // others get null
     photo: file({ optional: true }),
@@ -34,15 +34,43 @@ const recipes = defineTable("recipes", {
 });
 ```
 
-Every table has a text `id`. Pass tables to `createApp({ tables: [recipes] })`.
+Every table has a text `id`. Column names are the field names in the API, so
+use the ones the request uses, camelCase too (`petId`, `dueDate`). Everything
+comes from one import:
 
-**Column types:** `text({ max, min, search })`, `link()`, `email({ read })`,
+```js
+import { accounts } from "xload/plugins/accounts";
+import { HttpError, author, createApp, d1, defineTable, definePage, html, json, rateLimits, readJson, sessions, text } from "xload";
+
+export default createApp({
+  name: "Recipes",
+  modules: [d1(), sessions(), rateLimits({ bindings: { signin: "SIGNIN_LIMITER", write: "WRITE_LIMITER" } })],
+  plugins: [accounts({ signup: true })],
+  tables: [recipes], pages: [home, recipePage],
+  routes(router) { /* only what the tables' own API can't do */ },
+});
+```
+
+**Column types:** `text({ max, min })`, `link()`, `email({ read })`,
 `day()` ("2027-03-09"), `time()` ("07:30"), `oneOf(["open", "done"])`, `integer({ min, max })`,
 `number({ min, max })`, `flag()` (false unless set), `ref("table")`,
-`person()` (someone else's id), `author()`, `created()`, `updated()`,
+`person()` (someone else), `author()`, `created()`, `updated()`, `countOf()`,
 `file({ types, maxBytes })` (png, jpeg, gif, webp, pdf; up to 1.8 MB, in D1).
-All take `{ optional, default, unique, read, write }`. A column's `read` and
+All take `{ optional, default, unique, read, write }`. **A column is required
+unless it says `optional: true` or has a `default`**, so something filled in
+later (a grade, a staff remark) needs `optional: true`. A column's `read` and
 `write` are extra rules on top of the table's.
+
+**People as usernames:** `author({ username: true })` and
+`person({ username: true })` speak usernames in the API, in `list`, in `where`
+and when writing: `{ opponent: "bob" }` goes in, `"opponent": "bob"` comes out,
+and an unknown name is a 400. Rules work the same. Without it the value is the
+person's id, with the username beside it as `<column>_name`.
+
+**A count in every row:** `loanCount: countOf("loans", "toolId")`, or
+`countOf("loans", "toolId", { status: "out" })`, is how many rows over there
+point at this one. Nothing is stored, and it sorts and filters like any number. The
+other table has to allow it: `tally: { who: "anyone", by: ["toolId", "status"] }`.
 
 **Rules:**
 
@@ -99,6 +127,7 @@ await ctx.table(guests).tally({ event_id: id });  // a number
 await ctx.table(votes).tally({ poll_id: id }, "choice");  // { yes: 12, no: 3 }
 ```
 
+`by` names every column used in a question, in the filter as well as after it.
 `unique: [["event_id", "slot"]]` makes double bookings impossible (409).
 
 **Only so many places:** `room` counts and writes in one step, so two people
@@ -140,11 +169,18 @@ await rows.remove(id);
 
 | | |
 |---|---|
-| `GET /api/recipes` | `{ items }`; `?page=2&limit=20&order=-created_at&q=soup&total=1&published=true` |
+| `GET /api/recipes` | `{ items, total }`; `?page=2&limit=20&sort=-created_at&q=soup&published=true`, newest first without `sort` |
 | `GET /api/recipes/:id` | `{ item }` |
 | `POST /api/recipes` | 201 `{ id }`; JSON or `multipart/form-data` |
 | `PATCH /api/recipes/:id` | `{ ok: true }` |
 | `DELETE /api/recipes/:id` | `{ ok: true }` |
+
+`q` looks through every `text()` column this person may read. Mark some with
+`search: true` to search only those, or one with `search: false` to skip it.
+`total=0` leaves out the total and saves a count.
+
+Use this API whenever it fits, and write routes only for actions (lend, accept,
+publish). A list of your own loses the filters, sorting, search and total.
 
 File columns come back as a path (`/files/recipes/<id>/photo?v=...`) that only
 answers people who may see the row.
@@ -167,6 +203,7 @@ html`<form data-api="/api/recipes" data-then="/recipes/{id}">
 ## Your own routes
 
 ```js
+// an option of createApp({ ... })
 routes(router) {
   router.post("/api/recipes/:id/publish", { who: "staff" }, async (ctx) => {
     await ctx.table(recipes).update(ctx.params.id, { published: true });

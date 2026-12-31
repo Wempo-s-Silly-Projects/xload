@@ -262,6 +262,7 @@ export function checkRuleColumns(rule, table, tables, where) {
   const need = (owner, name) => {
     const column = Object.hasOwn(owner.columns, name) ? owner.columns[name] : null;
     if (!column) throw new TypeError(`${where}: table ${owner.name} has no column "${name}"`);
+    if (column.virtual) throw new TypeError(`${where}: ${name} is a count, and rules can't use those`);
     return column;
   };
   walk(rule, (item) => {
@@ -285,7 +286,7 @@ export function checkRuleColumns(rule, table, tables, where) {
         need(other, theirs);
         need(table, ours);
       }
-      for (const [name, value] of Object.entries(item.where)) if (value !== null) need(other, name).toDb(value);
+      for (const [name, value] of Object.entries(item.where)) if (value === null) need(other, name); else need(other, name).toDb(value);
       if (openToMembers(other.rules.create) && !other.openJoin) {
         throw new TypeError(`${where}: being listed in ${other.name} gives access, but any member may add rows there, so anyone could let themselves in. `
           + `Tighten ${other.name}'s create rule (for example inherit(...)), or say openJoin: "why joining is open to everyone".`);
