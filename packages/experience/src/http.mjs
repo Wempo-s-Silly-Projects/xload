@@ -200,9 +200,9 @@ export async function readJson(request, maximum = MAX_JSON_BYTES) {
 
 // readForm(request): the fields of a JSON or multipart/form-data body as one
 // plain object. Files arrive as File objects.
-export async function readForm(request, maximum = 2_000_000) {
+export async function readForm(request, maximum = 2_000_000, jsonMaximum = MAX_JSON_BYTES) {
   const type = request.headers.get("Content-Type") ?? "";
-  if (mediaType(type)?.type !== "multipart/form-data") return readJson(request);
+  if (mediaType(type)?.type !== "multipart/form-data") return readJson(request, jsonMaximum);
   const bytes = await readLimitedBody(request, maximum);
   let form;
   try {

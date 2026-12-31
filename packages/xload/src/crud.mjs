@@ -41,7 +41,11 @@ function readQuery(params) {
 
 const closed = (rule) => rule.op === "word" && rule.word === "nobody";
 
+// JSON may be as long as the table's texts allow (6 bytes for an escaped character).
+const jsonMaximum = (table) => Math.min(16_384 + Object.values(table.columns).reduce((total, item) => total + (item.max ?? 0) * 6, 0), 2_000_000);
+
 export function addTableRoutes(router, table) {
+  const body = (request) => readForm(request, 2_000_000, jsonMaximum(table));
   const anyone = Object.freeze({ who: "anyone", table: table.name });
   if (table.api) {
     router.get(table.api, anyone, async (ctx) => {
@@ -56,11 +60,11 @@ export function addTableRoutes(router, table) {
       return json({ item });
     });
     if (!closed(table.rules.create)) {
-      router.post(table.api, anyone, async (ctx) => json({ id: await ctx.table(table).create(await readForm(ctx.request)) }, 201));
+      router.post(table.api, anyone, async (ctx) => json({ id: await ctx.table(table).create(await body(ctx.request)) }, 201));
     }
     if (!closed(table.rules.update)) {
       router.patch(table.api + "/:id", anyone, async (ctx) => {
-        await ctx.table(table).update(ctx.params.id, await readForm(ctx.request));
+        await ctx.table(table).update(ctx.params.id, await body(ctx.request));
         return json({ ok: true });
       });
     }

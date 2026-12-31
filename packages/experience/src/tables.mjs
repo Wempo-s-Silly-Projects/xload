@@ -27,11 +27,11 @@
 //
 // A table without all four rules throws as soon as it is defined, so the app
 // doesn't start. Handlers reach rows through ctx.table(notes): get, list,
-// count, tally, create, update, remove. Each one adds the rules to its SQL.
+// count, sum, tally, create, update, remove. Each one adds the rules to its SQL.
 import { randomToken, nowSeconds } from "./crypto.mjs";
 import { HttpError } from "./http.mjs";
 import { FILE_TYPES, sniffFile } from "./files.mjs";
-import { ACTIONS, Binder, FALSE, RuleCompiler, andSql, checkRuleColumns, describeRule, openToMembers, orSql, parseRule } from "./rules.mjs";
+import { ACTIONS, Binder, FALSE, RuleCompiler, andSql, checkRuleColumns, describeRule, isRule, openToMembers, orSql, parseRule } from "./rules.mjs";
 
 const NAME = /^[a-z][a-z0-9_]{0,40}$/;
 const SQL_WORDS = new Set(("all and as by case check default delete desc asc distinct drop else end exists from group having in index insert into is join "
@@ -54,8 +54,8 @@ function column(type, sql, options, extra, own = []) {
     type, sql, optional: options.optional === true, hasDefault: options.default !== undefined, default: options.default,
     unique: options.unique === true, search: options.search === true,
     read: options.read === undefined ? null : parseRule(options.read, `${type}() read`),
-    write: options.write === undefined ? null : parseRule(options.write, `${type}() write`),
-    fixed: false, standsAlone: false, fromDb: (value) => value, toDb: (value) => value, ...extra,
+    write: options.write === undefined || extra.writeFor ? null : parseRule(options.write, `${type}() write`),
+    writeFor: null, fixed: false, standsAlone: false, fromDb: (value) => value, toDb: (value) => value, ...extra,
   });
 }
 
@@ -93,6 +93,11 @@ export function email(options = {}) {
   return textColumn("email", options, { max: 254, min: 3, wants: "needs an email address", test: (value) => /^[^\s@<>"]+@[^\s@<>"]+\.[^\s@<>"]+$/.test(value) });
 }
 
+// A clock time, "07:30".
+export function time(options = {}) {
+  return textColumn("time", options, { max: 5, min: 5, wants: "needs a time like 07:30", test: (value) => /^([01]\d|2[0-3]):[0-5]\d$/.test(value) });
+}
+
 // A calendar day, "2027-03-09".
 export function day(options = {}) {
   return textColumn("day", options, {
@@ -101,6 +106,8 @@ export function day(options = {}) {
   });
 }
 
+// oneOf(["draft", "live"], { write: { draft: "author", live: "staff" } }): write
+// can also say per value who may set it. Every value has to be there.
 export function oneOf(choices, options = {}) {
   if (!Array.isArray(choices) || choices.length === 0 || choices.some((item) => typeof item !== "string")) throw new TypeError('oneOf(["open", "done"]) needs a list of words');
   const list = Object.freeze([...choices]);
@@ -108,7 +115,13 @@ export function oneOf(choices, options = {}) {
     if (!list.includes(value)) throw bad(name, "needs to be one of: " + list.join(", "));
     return value;
   };
-  return column("oneOf", "TEXT", options, { choices: list, parse: check, toDb: (value) => check(value, "value") });
+  let writeFor = null;
+  if (options.write !== null && typeof options.write === "object" && !Array.isArray(options.write) && !isRule(options.write)) {
+    for (const value of Object.keys(options.write)) if (!list.includes(value)) throw new TypeError(`oneOf() write: "${value}" isn't one of ${list.join(", ")}`);
+    for (const value of list) if (!Object.hasOwn(options.write, value)) throw new TypeError(`oneOf() write says nothing about "${value}"`);
+    writeFor = Object.freeze(Object.fromEntries(list.map((value) => [value, parseRule(options.write[value], `oneOf() write ${value}`)])));
+  }
+  return column("oneOf", "TEXT", options, { choices: list, writeFor, parse: check, toDb: (value) => check(value, "value") });
 }
 
 function numberColumn(type, sql, options, isRight, wants) {
@@ -179,7 +192,7 @@ const ID_COLUMN = column("id", "TEXT", {}, { fixed: true, parse: parseId, toDb: 
 export function defineTable(name, spec) {
   if (typeof name !== "string" || !NAME.test(name) || SQL_WORDS.has(name) || /^(xload|sqlite|d1)_/.test(name)) throw new TypeError(`Bad table name "${name}": use lower-case letters, digits and _`);
   if (!spec || typeof spec !== "object") throw new TypeError(`defineTable("${name}") needs { columns, read, create, update, delete }`);
-  const known = new Set(["columns", ...ACTIONS, "tally", "unique", "index", "api", "openJoin"]);
+  const known = new Set(["columns", ...ACTIONS, "tally", "unique", "index", "api", "openJoin", "room"]);
   for (const key of Object.keys(spec)) if (!known.has(key)) throw new TypeError(`table ${name}: unknown option "${key}"`);
   const missing = ACTIONS.filter((action) => spec[action] === undefined);
   if (missing.length > 0) {
@@ -206,13 +219,23 @@ export function defineTable(name, spec) {
   const tally = spec.tally === undefined ? null : Object.freeze({
     who: parseRule(spec.tally?.who, `table ${name}, tally.who`), by: Object.freeze([].concat(spec.tally?.by ?? []).map(has)),
   });
+  // room: { in: "slot_id", places: "places", where: { status: "booked" } }: no
+  // more rows per slot than it has places (a number, or a column over there).
+  let room = null;
+  if (spec.room !== undefined) {
+    const { in: column, places, where = {} } = spec.room ?? {};
+    if (columns[has(column)].type !== "ref") throw new TypeError(`table ${name}: room.in needs a ref() column`);
+    if (typeof places !== "string" && !(Number.isInteger(places) && places > 0)) throw new TypeError(`table ${name}: room.places is a number, or a column of ${columns[column].table}`);
+    for (const [key, value] of Object.entries(where)) columns[has(key)].toDb(value);
+    room = Object.freeze({ in: column, places, where: Object.freeze({ ...where }) });
+  }
   if (spec.openJoin !== undefined && (typeof spec.openJoin !== "string" || spec.openJoin.length < 5)) throw new TypeError(`table ${name}: openJoin is the reason, in words`);
   if (spec.api !== undefined && !/^\/api\/[a-z0-9/_-]+$/.test(spec.api)) throw new TypeError(`table ${name}: api looks like "/api/${name}"`);
   return Object.freeze({
     kind: "table", name, columns: Object.freeze(columns), rules, tally, author: authors[0] ?? null,
     refs: Object.freeze(Object.keys(columns).filter((key) => columns[key].type === "ref")),
     files: Object.freeze(Object.keys(columns).filter((key) => columns[key].type === "file")),
-    unique: sets(spec.unique), index: sets(spec.index), api: spec.api ?? null, openJoin: spec.openJoin ?? null,
+    unique: sets(spec.unique), index: sets(spec.index), api: spec.api ?? null, openJoin: spec.openJoin ?? null, room,
   });
 }
 
@@ -230,8 +253,14 @@ export function checkTables(list) {
     if (table.tally) checkRuleColumns(table.tally.who, table, tables, `table ${table.name}, tally`);
     for (const [name, item] of Object.entries(table.columns)) {
       if (item.type === "ref" && !tables.has(item.table)) throw new TypeError(`table ${table.name}: ${name} points at unknown table "${item.table}"`);
+      for (const [value, rule] of Object.entries(item.writeFor ?? {})) checkRuleColumns(rule, table, tables, `table ${table.name}, column ${name} write ${value}`);
       for (const side of ["read", "write"]) if (item[side]) checkRuleColumns(item[side], table, tables, `table ${table.name}, column ${name} ${side}`);
     }
+  }
+  for (const { name, room, columns } of tables.values()) {
+    if (typeof room?.places !== "string") continue;
+    const target = tables.get(columns[room.in].table);
+    if (target.columns[room.places]?.type !== "integer") throw new TypeError(`table ${name}: room.places needs an integer() column "${room.places}" in ${target.name}`);
   }
   const visit = (table, trail) => {
     if (trail.includes(table.name)) {
@@ -328,6 +357,13 @@ export const below = (value) => new Compare("<", value);
 export const atMost = (value) => new Compare("<=", value);
 export const not = (value) => new Compare("IS NOT", value);
 
+// lower() in SQLite only knows a to z, so the other capitals that matter for
+// this word are swapped by hand.
+function lowerSql(sql, word, binder) {
+  const others = [...new Set(word)].map((small) => [small, small.toUpperCase()]).filter(([small, big]) => small > "\u007f" && big !== small && [...big].length === 1);
+  return others.slice(0, 20).reduce((inner, [small, big]) => `replace(${inner}, ${binder.add(big)}, ${binder.add(small)})`, `lower(${sql})`);
+}
+
 const isBlob = (value) => typeof Blob !== "undefined" && value instanceof Blob;
 
 // tableAccess({ db, viewer, tables, people, readOnly, bypass }) -> ctx.table
@@ -368,7 +404,7 @@ export function tableAccess({ db, viewer = null, tables, people = null, readOnly
         if (raw === undefined) throw bad(name, "needs a value");
         const one = (value) => {
           if (value !== null && !["string", "number", "boolean"].includes(typeof value)) throw bad(name, "needs a plain value");
-          return value === null ? null : ["text", "link", "email", "day"].includes(item.type) ? item.toDb(value) : (item.parse ?? item.toDb)(value, name);
+          return value === null ? null : ["text", "link", "email", "day", "time"].includes(item.type) ? item.toDb(value) : (item.parse ?? item.toDb)(value, name);
         };
         if (Array.isArray(raw)) parts.push(`${sql} IN (SELECT value FROM json_each(${compile.binder.add(JSON.stringify(raw.map(one)))}))`);
         else if (raw instanceof Compare) {
@@ -393,7 +429,7 @@ export function tableAccess({ db, viewer = null, tables, people = null, readOnly
       if (!word) return "1";
       const names = Object.keys(table.columns).filter((name) => table.columns[name].search);
       if (names.length === 0) throw new TypeError(`table ${table.name}: mark the columns people may search with text({ search: true })`);
-      return orSql(names.map((name) => `instr(lower(${seen(compile, name)}), ${compile.binder.add(word)}) > 0`));
+      return orSql(names.map((name) => `instr(${lowerSql(seen(compile, name), word, compile.binder)}, ${compile.binder.add(word)}) > 0`));
     }
 
     function orderSql(compile, order) {
@@ -407,10 +443,12 @@ export function tableAccess({ db, viewer = null, tables, people = null, readOnly
       return [...parts, String(list[0]).startsWith("-") ? "t.rowid DESC" : "t.rowid"].join(", ");
     }
 
-    function selectSql(compile, { can = false, names = false } = {}) {
-      const parts = Object.keys(table.columns).map((name) => (seen(compile, name) === stored(name) ? stored(name) : `${seen(compile, name)} AS ${name}`));
+    function selectSql(compile, { can = false, names = false, only = null } = {}) {
+      const wanted = Object.keys(table.columns).filter((name) => only === null || name === "id" || only.includes(name));
+      const parts = wanted.map((name) => (seen(compile, name) === stored(name) ? stored(name) : `${seen(compile, name)} AS ${name}`));
       if (names && people) {
-        for (const [name, item] of Object.entries(table.columns)) {
+        for (const name of wanted) {
+          const item = table.columns[name];
           if (item.type === "person" || item.type === "author") {
             parts.push(`(SELECT who.${people.name} FROM ${people.table} who WHERE who.${people.id} = ${seen(compile, name)}) AS ${name}_name`);
           }
@@ -423,6 +461,7 @@ export function tableAccess({ db, viewer = null, tables, people = null, readOnly
     function shape(row, { can = false } = {}) {
       const result = {};
       for (const [name, item] of Object.entries(table.columns)) {
+        if (!(name in row)) continue;
         const value = row[name] ?? null;
         result[name] = value === null ? null : item.type === "file" ? `/files/${table.name}/${row.id}/${name}?v=${value.slice(0, 8)}` : item.fromDb(value);
         if (`${name}_name` in row) result[`${name}_name`] = row[`${name}_name`];
@@ -433,13 +472,15 @@ export function tableAccess({ db, viewer = null, tables, people = null, readOnly
 
     const query = async (compile, sql) => (await compile.binder.prepare(db, sql).all()).results ?? [];
 
-    async function list({ where, search, order, limit = 50, page = 1, can = false, names = false } = {}) {
+    async function list({ where, search, order, limit = 50, page = 1, can = false, names = false, only = null } = {}) {
+      if (only !== null) [].concat(only).forEach(columnOf);
       const size = Math.min(Math.max(Math.trunc(Number(limit)) || 50, 1), MAX_LIMIT);
-      const offset = Math.min(Math.max((Math.trunc(Number(page)) || 1) - 1, 0) * size, MAX_OFFSET);
+      const offset = Math.max((Math.trunc(Number(page)) || 1) - 1, 0) * size;
+      if (offset > MAX_OFFSET) return [];
       const compile = compiler();
       const rule = andSql([rowRule(compile, "read"), ...filterSql(compile, where), searchSql(compile, search)]);
       if (rule === FALSE) return [];
-      const rows = await query(compile, `SELECT ${selectSql(compile, { can, names })} FROM ${table.name} t WHERE ${rule} ORDER BY ${orderSql(compile, order)} LIMIT ${size} OFFSET ${offset}`);
+      const rows = await query(compile, `SELECT ${selectSql(compile, { can, names, only })} FROM ${table.name} t WHERE ${rule} ORDER BY ${orderSql(compile, order)} LIMIT ${size} OFFSET ${offset}`);
       return rows.map((row) => shape(row, { can }));
     }
 
@@ -452,6 +493,20 @@ export function tableAccess({ db, viewer = null, tables, people = null, readOnly
       const compile = compiler();
       const rule = andSql([rowRule(compile, "read"), ...filterSql(compile, where), searchSql(compile, search)]);
       return rule === FALSE ? 0 : Number((await query(compile, `SELECT COUNT(*) AS n FROM ${table.name} t WHERE ${rule}`))[0].n);
+    }
+
+    // sum(column, where, by): adds up what this person may see. With `by`, one
+    // sum per value of that column.
+    async function sum(name, where = {}, by = null) {
+      if (!["integer", "number"].includes(columnOf(name).type)) throw new TypeError(`table ${table.name}: sum needs an integer() or number() column, not ${name}`);
+      if (by !== null) columnOf(by);
+      const compile = compiler();
+      const rule = andSql([rowRule(compile, "read"), ...filterSql(compile, where)]);
+      if (rule === FALSE) return by === null ? 0 : {};
+      const total = `COALESCE(SUM(${seen(compile, name)}), 0) AS n FROM ${table.name} t WHERE ${rule}`;
+      if (by === null) return Number((await query(compile, "SELECT " + total))[0].n);
+      const rows = await query(compile, `SELECT ${seen(compile, by)} AS value, ${total} GROUP BY 1 LIMIT 1000`);
+      return Object.fromEntries(rows.map((row) => [row.value ?? "", Number(row.n)]));
     }
 
     // tally(where, by): how many, for people who may not see the rows
@@ -509,8 +564,9 @@ export function tableAccess({ db, viewer = null, tables, people = null, readOnly
       const parts = [];
       for (const [name, value] of Object.entries(values)) {
         const item = table.columns[name];
-        if (item.write && !bypass) {
-          const rule = compile.rule(item.write, table, column, "update");
+        const own = item.writeFor?.[value] ?? item.write;
+        if (own && !bypass) {
+          const rule = compile.rule(own, table, column, "update");
           if (rule === FALSE) throw new HttpError(viewer ? 403 : 401, `You can't set ${name}.`, { code: "forbidden_field" });
           parts.push(rule);
         }
@@ -520,6 +576,25 @@ export function tableAccess({ db, viewer = null, tables, people = null, readOnly
       }
       return parts;
     }
+
+    // The room left, checked inside the same statement as the write, so two
+    // people can't both take the last place. `column` is the row as it will be.
+    function roomSql(compile, column) {
+      const { room } = table;
+      const taken = `(SELECT COUNT(*) FROM ${table.name} o WHERE ` + [`o.${room.in} = ${column(room.in)}`, `o.id <> ${column("id")}`,
+        ...Object.entries(room.where).map(([name, value]) => compile.equals("o." + name, table.columns[name], value))].join(" AND ") + ")";
+      const places = typeof room.places === "number" ? String(room.places) : `(SELECT ${room.places} FROM ${table.columns[room.in].table} WHERE id = ${column(room.in)})`;
+      const counts = andSql(Object.entries(room.where).map(([name, value]) => compile.equals(column(name), table.columns[name], value)));
+      return `(NOT ${counts} OR ${column(room.in)} IS NULL OR ${places} IS NULL OR ${taken} < ${places})`;
+    }
+
+    // Rows elsewhere that count places here: the number can't drop below them.
+    const placesSql = (compile, values) => [...tables.values()].filter(({ room, columns }) => room && typeof room.places === "string"
+      && columns[room.in].table === table.name && Object.hasOwn(values, room.places) && values[room.places] !== null).map((other) => {
+      const counted = [`o.${other.room.in} = t.id`, ...Object.entries(other.room.where).map(([name, value]) => compile.equals("o." + name, other.columns[name], value))].join(" AND ");
+      return `(SELECT COUNT(*) FROM ${other.name} o WHERE ${counted}) <= ${compile.binder.add(values[other.room.places])}`;
+    });
+    const full = () => new HttpError(409, "There's no room left.", { code: "full" });
 
     async function write(statements) {
       try {
@@ -559,11 +634,12 @@ export function tableAccess({ db, viewer = null, tables, people = null, readOnly
       const selected = names.map(column);
       const rule = andSql([bypass ? "1" : compile.rule(table.rules.create, table, column, "create"), ...writeRules(compile, values, column)]);
       if (rule === FALSE) throw refuse();
+      const room = table.room ? roomSql(compile, column) : "1";
       const done = await write([
-        compile.binder.prepare(db, `INSERT INTO ${table.name} (${names.join(", ")}) SELECT ${selected.join(", ")} WHERE ${rule}`),
+        compile.binder.prepare(db, `INSERT INTO ${table.name} (${names.join(", ")}) SELECT ${selected.join(", ")} WHERE ${andSql([rule, room])}`),
         ...fileStatements(files, id),
       ]);
-      if (!done) throw refuse();
+      if (!done) throw room !== "1" && (await query(compile, `SELECT 1 WHERE ${rule}`)).length > 0 ? full() : refuse();
       return id;
     }
 
@@ -587,11 +663,15 @@ export function tableAccess({ db, viewer = null, tables, people = null, readOnly
       const sets = Object.keys(values).map((name) => `${name} = ${after(name)}`);
       for (const [name, item] of Object.entries(table.columns)) if (item.type === "updated") sets.push(`${name} = ${compile.binder.add(nowSeconds())}`);
       if (rule === FALSE) return explain(id);
+      const counted = table.room && [table.room.in, ...Object.keys(table.room.where)].some((name) => Object.hasOwn(values, name));
+      const room = andSql([counted ? roomSql(compile, after) : "1", ...placesSql(compile, values)]);
       const done = await write([
-        compile.binder.prepare(db, `UPDATE ${table.name} AS t SET ${sets.join(", ")} WHERE ${rule}`),
+        compile.binder.prepare(db, `UPDATE ${table.name} AS t SET ${sets.join(", ")} WHERE ${andSql([rule, room])}`),
         ...fileStatements(files, id),
       ]);
-      if (!done) await explain(id);
+      if (done) return;
+      if (room !== "1" && (await query(compile, `SELECT 1 FROM ${table.name} t WHERE ${rule}`)).length > 0) throw full();
+      await explain(id);
     }
 
     async function remove(id) {
@@ -613,7 +693,7 @@ export function tableAccess({ db, viewer = null, tables, people = null, readOnly
       return found ? { type: found.type, bytes: new Uint8Array(found.bytes) } : null;
     }
 
-    return Object.freeze({ get, list, count, tally, create, update, remove, readFile });
+    return Object.freeze({ get, list, count, sum, tally, create, update, remove, readFile });
   };
 }
 
@@ -621,9 +701,11 @@ export const describeTable = (table) => ({
   name: table.name,
   ...Object.fromEntries(ACTIONS.map((action) => [action, describeRule(table.rules[action])])),
   ...(table.tally ? { tally: `${describeRule(table.tally.who)}, by ${table.tally.by.join(", ") || "nothing"}` } : {}),
-  columns: Object.fromEntries(Object.entries(table.columns).filter(([, item]) => item.read || item.write)
-    .map(([name, item]) => [name, { ...(item.read ? { read: describeRule(item.read) } : {}), ...(item.write ? { write: describeRule(item.write) } : {}) }])),
+  columns: Object.fromEntries(Object.entries(table.columns).filter(([, item]) => item.read || item.write || item.writeFor)
+    .map(([name, item]) => [name, { ...(item.read ? { read: describeRule(item.read) } : {}), ...(item.write ? { write: describeRule(item.write) } : {}),
+      ...Object.fromEntries(Object.entries(item.writeFor ?? {}).map(([value, rule]) => [`write "${value}"`, describeRule(rule)])) }])),
   notes: [
+    ...(table.room ? [`no more rows per ${table.room.in} than ${typeof table.room.places === "number" ? table.room.places : "its " + table.room.places}`] : []),
     ...table.refs.filter((name) => table.columns[name].standsAlone).map((name) => `${name} stands alone: ${table.columns[name].standsAlone}`),
     ...(table.openJoin ? [`joining is open: ${table.openJoin}`] : []),
   ],

@@ -73,6 +73,7 @@ function checkServices(modules) {
   }
 }
 
+const OWN_MODULES = new Set(["d1", "sessions", "i18n", "rate-limits"]);
 const SAFE_METHODS = new Set(["GET", "HEAD", "OPTIONS"]);
 // (On Workers a service binding such as ASSETS answers to every method name;
 // a database has no fetch.)
@@ -157,6 +158,13 @@ export function createApp(config = {}) {
     if (!ordered.modules.some((module) => module.services.db)) throw new TypeError("Tables need a database: add d1() to modules");
     if (!people) throw new TypeError("Tables need to know who is signed in: add accounts() from \"xload/plugins/accounts\" to plugins");
   }
+  if (people?.profile) {
+    const profile = allTables.get(people.profile);
+    if (!profile?.author) throw new TypeError(`accounts({ profile: "${people.profile}" }) needs a table with that name and an author() column`);
+    for (const [column, item] of Object.entries(profile.columns)) {
+      if (!item.optional && !item.hasDefault && !item.fixed) throw new TypeError(`table ${profile.name}: it gets a row at sign-up, so ${column} must be optional or have a default`);
+    }
+  }
   checkRoutes(router.routes(), { limits: new Set(ordered.modules.flatMap((module) => module.limits)), hasViewer: people !== null });
 
   let importMapHash = null;
@@ -181,6 +189,8 @@ export function createApp(config = {}) {
     tables: Object.freeze([...allTables.values()]),
     // audit(): who may do what, in one place (`xload check` prints it).
     audit: () => ({
+      // Your own modules get the database as it is: no table rules there.
+      openDatabase: ordered.modules.filter((module) => !OWN_MODULES.has(module.id)).map((module) => module.id),
       tables: [...allTables.values()].map(describeTable),
       routes: router.routes().filter(({ meta }) => !meta.table).map(({ method, pattern, meta }) => ({
         method, path: pattern, who: meta.who, limit: limitOf(method, meta), ...(meta.bypassRules ? { bypassRules: meta.bypassRules } : {}),

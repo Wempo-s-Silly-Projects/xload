@@ -30,6 +30,7 @@
 //   personIn("to_id")              the person in that person() column
 //   when({ published: true }, r)   rule r, but only for rows with these values
 //   inherit("project_id", "read")  whoever may do that to the row it points at
+//   parentIs("story_id", { live: true })  only while the row it points at has these values
 //   among("team_people", { person: "person_id", match: { team_id: "id" }, where: { role: "editor" } })
 //                                  whoever is listed in another table
 //   [r1, r2]                       any of them
@@ -50,7 +51,7 @@ class Rule {
   }
 }
 
-export const RULE_HELP = 'Use "anyone", "member", "staff", "owner", "author", "nobody", personIn(), when(), inherit(), among(), '
+export const RULE_HELP = 'Use "anyone", "member", "staff", "owner", "author", "nobody", personIn(), when(), inherit(), parentIs(), among(), '
   + "a list of rules (any of them) or every(...).";
 
 // rule(value, where): checks a rule and returns its parsed form.
@@ -76,6 +77,13 @@ export function inherit(column, action = null) {
   return new Rule("inherit", { column: String(column), action });
 }
 
+export function parentIs(column, values) {
+  if (!plain(values)) throw new TypeError('parentIs() needs a column and values, like parentIs("story_id", { status: "live" })');
+  return new Rule("parent", { column: String(column), values: Object.freeze({ ...values }) });
+}
+
+export const isRule = (value) => value instanceof Rule;
+
 export function among(table, { person, match, where = {} } = {}) {
   if (typeof table !== "string" || typeof person !== "string" || !plain(match)) {
     throw new TypeError('among() looks like among("team_people", { person: "person_id", match: { team_id: "id" } })');
@@ -91,6 +99,7 @@ export function describeRule(rule) {
     case "person": return `the person in ${rule.column}`;
     case "when": return `${describeRule(rule.then)} when ${Object.entries(rule.values).map(([k, v]) => `${k} is ${v}`).join(" and ")}`;
     case "inherit": return `whoever may ${rule.action ?? "do that to"} its ${rule.column}`;
+    case "parent": return `anyone while its ${rule.column} has ${Object.entries(rule.values).map(([k, v]) => `${k} ${v}`).join(" and ")}`;
     default: return `people listed in ${rule.table}`;
   }
 }
@@ -179,6 +188,12 @@ export class RuleCompiler {
       case "when": return andSql([again(rule.then), ...(loose ? [] : Object.entries(rule.values).map(([name, value]) =>
         this.equals(column(name), table.columns[name], value)))]);
       case "inherit": return this.parent(table, rule.column, column, rule.action ?? (action === "create" ? "update" : action));
+      case "parent": {
+        const target = this.tables.get(table.columns[rule.column].table);
+        const alias = "p" + ++this.aliases;
+        return `EXISTS (SELECT 1 FROM ${target.name} ${alias} WHERE ` + [`${alias}.id = ${column(rule.column)}`,
+          ...Object.entries(rule.values).map(([name, value]) => this.equals(`${alias}.${name}`, target.columns[name], value))].join(" AND ") + ")";
+      }
       case "among": {
         if (!this.viewer) return FALSE;
         const other = this.tables.get(rule.table);
@@ -229,8 +244,10 @@ function walk(rule, visit) {
   for (const inner of rule.rules ?? (rule.then ? [rule.then] : [])) walk(inner, visit);
 }
 
-// Is this rule true for any signed-in person whatever the row says?
+// Can any signed-in person make this rule true? Conditions on a row's values
+// don't count as protection: whoever writes the row picks them.
 const openToMembers = (rule) => (rule.op === "word" && (rule.word === "anyone" || rule.word === "member"))
+  || rule.op === "parent" || (rule.op === "when" && openToMembers(rule.then))
   || (rule.op === "any" && rule.rules.some(openToMembers)) || (rule.op === "all" && rule.rules.every(openToMembers));
 export { openToMembers };
 
@@ -247,6 +264,12 @@ export function checkRuleColumns(rule, table, tables, where) {
     }
     if (item.op === "when") for (const [name, value] of Object.entries(item.values)) if (value !== null) need(table, name).toDb(value);
     if (item.op === "inherit" && need(table, item.column).type !== "ref") throw new TypeError(`${where}: inherit("${item.column}") needs a ref() column`);
+    if (item.op === "parent") {
+      const column = need(table, item.column);
+      if (column.type !== "ref") throw new TypeError(`${where}: parentIs("${item.column}") needs a ref() column`);
+      const target = tables.get(column.table);
+      for (const [name, value] of Object.entries(item.values)) if (target && value !== null) need(target, name).toDb(value);
+    }
     if (item.op === "among") {
       const other = tables.get(item.table);
       if (!other) throw new TypeError(`${where}: among() names unknown table "${item.table}"`);

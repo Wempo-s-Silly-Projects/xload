@@ -19,7 +19,7 @@
 // SPDX-FileCopyrightText: 2026 ItsWempo
 
 // The page `xload check` prints: who may read and change what, in words.
-export function report({ tables, routes }) {
+export function report({ tables, routes, openDatabase = [] }) {
   const lines = [];
   for (const table of tables) {
     lines.push(`table ${table.name}`, `  read    ${table.read}`, `  create  ${table.create}`, `  update  ${table.update}`, `  delete  ${table.delete}`);
@@ -35,5 +35,6 @@ export function report({ tables, routes }) {
   }
   const bypasses = routes.filter((route) => route.bypassRules);
   lines.push(`routes that skip the table rules: ${bypasses.length}`, ...bypasses.map((route) => `  ${route.method} ${route.path}: ${route.bypassRules}`));
+  if (openDatabase.length > 0) lines.push(`modules with the open database, outside the table rules: ${openDatabase.join(", ")}`);
   return lines.join("\n");
 }

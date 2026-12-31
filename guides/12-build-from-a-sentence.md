@@ -37,7 +37,7 @@ const recipes = defineTable("recipes", {
 Every table has a text `id`. Pass tables to `createApp({ tables: [recipes] })`.
 
 **Column types:** `text({ max, min, search })`, `link()`, `email({ read })`,
-`day()` ("2027-03-09"), `oneOf(["open", "done"])`, `integer({ min, max })`,
+`day()` ("2027-03-09"), `time()` ("07:30"), `oneOf(["open", "done"])`, `integer({ min, max })`,
 `number({ min, max })`, `flag()` (false unless set), `ref("table")`,
 `person()` (someone else's id), `author()`, `created()`, `updated()`,
 `file({ types, maxBytes })` (png, jpeg, gif, webp, pdf; up to 1.8 MB, in D1).
@@ -54,6 +54,7 @@ All take `{ optional, default, unique, read, write }`. A column's `read` and
 | `when({ published: true }, rule)` | that rule, for rows with these values (no rule = anyone) |
 | `inherit("list_id", "update")` | whoever may do that to the row `list_id` points at |
 | `among("list_people", { person: "person_id", match: { list_id: "id" }, where: { role: "editor" } })` | people listed in another table (`match` is their column: this table's column) |
+| `parentIs("story_id", { status: "live" })` | anyone, but only while the row it points at has these values |
 | `[a, b]` | either |
 | `every(a, b)` | both |
 | `"nobody"` | no one |
@@ -66,6 +67,12 @@ All take `{ optional, default, unique, read, write }`. A column's `read` and
 - Deleting a row deletes the rows under it (an `optional` ref is emptied instead).
 - `update` and `delete` also need `read`.
 - After a move (`list_id` changed) the row must still be yours to update.
+
+**A status only some may set:** say it per value, and name every value:
+
+```js
+status: oneOf(["draft", "ready", "live"], { default: "draft", write: { draft: "author", ready: "author", live: "staff" } })
+```
 
 **Sharing with chosen people** takes a second table:
 
@@ -93,6 +100,14 @@ await ctx.table(votes).tally({ poll_id: id }, "choice");  // { yes: 12, no: 3 }
 
 `unique: [["event_id", "slot"]]` makes double bookings impossible (409).
 
+**Only so many places:** `room` counts and writes in one step, so two people
+can't both get the last one (409). `places` is a number or an `integer()`
+column of the row it points at, which then can't drop below what's taken:
+
+```js
+room: { in: "slot_id", places: "places", where: { status: "booked" } }   // where is optional
+```
+
 ## Reading and changing rows
 
 `ctx.table(recipes)` works for the person making the request. You never add
@@ -103,6 +118,7 @@ const rows = ctx.table(recipes);
 await rows.list({ where: { published: true }, search: "soup", order: ["-created_at", "title"], limit: 20, page: 2 });
 await rows.get(id);                    // null when it's not there or not theirs to see
 await rows.count({ published: true });
+await rows.sum("cents", { pot_id: id });      // a number; sum("cents", {}, "pot_id") gives { [pot_id]: number }
 const id = await rows.create({ title: "Soup" });
 await rows.update(id, { title: "Better soup" });
 await rows.remove(id);
@@ -111,7 +127,8 @@ await rows.remove(id);
 - `where` values: a value, a list (any of), `null`, or `above(5)`,
   `atLeast(5)`, `below(5)`, `atMost(5)`, `not("x")`.
 - `list` and `get` also take `names: true` (adds `cook_id_name`, the username)
-  and `can: true` (adds `can: { update, delete }`, for showing buttons).
+  and `can: true` (adds `can: { update, delete }`, for showing buttons). `list` also takes
+  `only: ["title"]` for just some columns; it returns at most 100 rows a page.
 - Writes check every value and answer 400, 401, 403, 404 or 409 by themselves.
 - `ctx.viewer` is `{ id, username, role }` or null.
   `await ctx.findPerson("ann")` gives `{ id, username }` or null.
@@ -158,7 +175,7 @@ routes(router) {
 ```
 
 Use `readJson(ctx.request)` or `readForm(ctx.request)` (JSON or a form with
-files) for the body, `throw new HttpError(409, "Full!")` to refuse. Routes
+files) for the body (up to 16 KB of JSON; `readJson(ctx.request, 200_000)` for more), `throw new HttpError(409, "Full!")` to refuse. Routes
 that change things are rate limited (`WRITE_LIMITER`) by themselves; a GET
 can't change data.
 
@@ -191,11 +208,15 @@ the owner, with `SETUP_SECRET`) and:
 | `POST /api/accounts/role` | owner only: `{ username, role: "member" or "staff" }` |
 | `POST /api/accounts/password` | `{ current, password }`; ends other sessions |
 
+A profile for everyone: `accounts({ signup: true, profile: "profiles" })` gives
+each new account a row in your `profiles` table. It needs an `author()` column,
+every other column optional or with a default, and can say `create: "nobody"`.
+
 ## What Xload can't check for you
 
 - Whether a rule matches the request. `read: "anyone"` on a diary is a
   wrong answer, not a missing one. Read `xload check`.
 - Routes with `bypassRules`, your own modules, and other bindings you add (R2, KV).
-- Numbers that must add up across rows (stock, balances): use `unique` or a
+- Numbers that must add up across rows (stock, balances): use `unique`, `room` or a
   `bypassRules` route with one SQL statement.
 - Photos keep the place they were taken if the phone wrote it into the file.

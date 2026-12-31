@@ -28,8 +28,8 @@ import {
   accounts, client, makeEnv, startApp,
 } from "./helpers.mjs";
 import {
-  among, author, created, createApp, d1, defineTable, definePage, email, every, file, flag, html, inherit, integer, json, link, not, oneOf, person,
-  personIn, rateLimits, ref, sessions, text, updated, when,
+  among, author, created, createApp, d1, defineModule, defineTable, definePage, email, every, file, flag, html, inherit, integer, json, link, not, oneOf, person,
+  number, parentIs, personIn, rateLimits, ref, sessions, text, time, updated, when,
 } from "../packages/xload/src/index.mjs";
 
 const open = { read: "anyone", create: "member", update: "author", delete: "author" };
@@ -324,4 +324,129 @@ test("the full-app template: books in public, notes in private, escaped pages", 
   assert.match(await page(ann), /my private thought/);
   assert.doesNotMatch(await page(guest), /my private thought|<b>Dune/);
   assert.match(await (await guest.call("GET", "/?q=dune")).text(), /&lt;b&gt;Dune/);
+});
+
+// --- what building real apps showed was missing ----------------------------------
+
+const start = async (config) => {
+  const env = makeEnv();
+  const site = startApp(app(config), env);
+  const people = {};
+  for (const name of ["ann", "bob", "cid"]) people[name] = await client(site, env).signUp(name);
+  return { env, site, owner: await client(site, env).setUp("olive"), guest: client(site, env), ...people };
+};
+
+test("search finds words with accents in any case, and a page past the end is empty", async () => {
+  const { ann } = await start({ tables: [notes()] });
+  await ann.ok("POST", "/api/notes", { title: "CAFÉ Ünal", body: "Straße" });
+  for (const word of ["café", "CAFÉ", "ünal", "ÜNAL", "straße"]) {
+    assert.equal((await ann.ok("GET", "/api/notes?q=" + encodeURIComponent(word))).items.length, 1, word);
+  }
+  assert.equal((await ann.ok("GET", "/api/notes?page=2")).items.length, 0);
+  assert.equal((await ann.ok("GET", "/api/notes?page=900000")).items.length, 0);
+});
+
+test("sum only adds up rows and values this person may see", async () => {
+  const spends = defineTable("spends", {
+    columns: { owner_id: author(), pot: text(), cents: integer(), tip: number({ default: 0, read: "staff" }) },
+    read: ["author", when({ pot: "shared" }, "member")], create: "member", update: "author", delete: "author", api: "/api/spends",
+  });
+  const { ann, bob, guest, owner } = await start({
+    tables: [spends],
+    routes: (r) => r.get("/api/sum", { who: "anyone" }, async (ctx) => json({
+      all: await ctx.table(spends).sum("cents"), pots: await ctx.table(spends).sum("cents", {}, "pot"), tips: await ctx.table(spends).sum("tip"),
+    })),
+  });
+  for (const [pot, cents] of [["food", 100], ["food", 250], ["shared", 7]]) await ann.ok("POST", "/api/spends", { pot, cents, tip: 5 });
+  assert.deepEqual(await ann.ok("GET", "/api/sum"), { all: 357, pots: { food: 350, shared: 7 }, tips: 0 });
+  assert.deepEqual(await bob.ok("GET", "/api/sum"), { all: 7, pots: { shared: 7 }, tips: 0 });
+  assert.equal((await owner.ok("GET", "/api/sum")).tips, 5);
+  assert.deepEqual(await guest.ok("GET", "/api/sum"), { all: 0, pots: {}, tips: 0 });
+});
+
+test("room: the last place goes to one person, and places can't drop below what's taken", async () => {
+  const slots = defineTable("slots", {
+    columns: { title: text(), places: integer({ min: 0 }) }, read: "anyone", create: "staff", update: "staff", delete: "staff", api: "/api/slots",
+  });
+  const bookings = defineTable("bookings", {
+    columns: { slot_id: ref("slots"), who_id: author(), status: oneOf(["booked", "cancelled"], { default: "booked" }) },
+    read: ["author", "staff"], create: "member", update: "author", delete: "author", api: "/api/bookings",
+    room: { in: "slot_id", places: "places", where: { status: "booked" } },
+  });
+  const { ann, bob, cid, owner, guest } = await start({ tables: [slots, bookings] });
+  const { id: slot_id } = await owner.ok("POST", "/api/slots", { title: "bikes", places: 1 });
+  const answers = await Promise.all([ann, bob].map((who) => who.status("POST", "/api/bookings", { slot_id })));
+  assert.deepEqual(answers.sort(), [201, 409]);
+  assert.equal(await guest.status("POST", "/api/bookings", { slot_id }), 401);
+  assert.equal(await owner.status("PATCH", "/api/slots/" + slot_id, { places: 0 }), 409);
+  const winner = (await ann.ok("GET", "/api/bookings")).items.length ? ann : bob;
+  const mine = (await winner.ok("GET", "/api/bookings")).items[0].id;
+  await winner.ok("PATCH", "/api/bookings/" + mine, { status: "booked" });
+  await winner.ok("PATCH", "/api/bookings/" + mine, { status: "cancelled" });
+  await cid.ok("POST", "/api/bookings", { slot_id });
+  assert.equal(await winner.status("PATCH", "/api/bookings/" + mine, { status: "booked" }), 409);
+  assert.equal(await winner.status("POST", "/api/bookings", { slot_id, status: "cancelled" }), 201);
+  await owner.ok("PATCH", "/api/slots/" + slot_id, { places: 2 });
+  await winner.ok("PATCH", "/api/bookings/" + mine, { status: "booked" });
+  assert.throws(() => app({ tables: [slots, defineTable("b2", { ...open, columns: { who_id: author(), slot_id: ref("slots") }, room: { in: "slot_id", places: "title" } })] }), /places/);
+});
+
+test("parentIs: comments only under a live story; per-value write rules on a status", async () => {
+  const stories = defineTable("stories", {
+    columns: { writer_id: author(), title: text(), status: oneOf(["draft", "ready", "live"], { default: "draft", write: { live: "staff", draft: "author", ready: "author" } }) },
+    read: [when({ status: "live" }), "author", "staff"], create: "member", update: ["author", "staff"], delete: "author", api: "/api/stories",
+  });
+  const comments = defineTable("comments", {
+    columns: { story_id: ref("stories"), by_id: author(), words: text() },
+    read: "anyone", create: every("member", parentIs("story_id", { status: "live" })), update: "author", delete: "author", api: "/api/comments",
+  });
+  const { ann, bob, owner } = await start({ tables: [stories, comments] });
+  assert.equal(await ann.status("POST", "/api/stories", { title: "sneaky", status: "live" }), 403);
+  const { id } = await ann.ok("POST", "/api/stories", { title: "fair" });
+  assert.equal(await ann.status("POST", "/api/comments", { story_id: id, words: "first" }), 403);
+  assert.equal(await ann.status("PATCH", "/api/stories/" + id, { status: "live" }), 403);
+  await ann.ok("PATCH", "/api/stories/" + id, { status: "ready" });
+  await owner.ok("PATCH", "/api/stories/" + id, { status: "live" });
+  await bob.ok("POST", "/api/comments", { story_id: id, words: "nice" });
+  assert.throws(() => oneOf(["a"], { write: { b: "staff" } }), /isn't one of/);
+  assert.throws(() => oneOf(["a", "b"], { write: { a: "staff" } }), /says nothing about "b"/);
+});
+
+test("a row per new member comes with sign-up, and time() takes a clock time", async () => {
+  const profiles = defineTable("profiles", {
+    columns: { person_id: author({ unique: true }), about: text({ min: 0, default: "" }), wakes: time({ optional: true }) },
+    read: "member", create: "nobody", update: "author", delete: "nobody", api: "/api/profiles",
+  });
+  const env = makeEnv();
+  const site = startApp(app({ plugins: [accounts({ signup: true, profile: "profiles" })], tables: [profiles] }), env);
+  const ann = await client(site, env).signUp("ann");
+  const olive = await client(site, env).setUp("olive");
+  const { items } = await ann.ok("GET", "/api/profiles");
+  assert.deepEqual(items.map((item) => item.person_id_name).sort(), ["ann", "olive"]);
+  const mine = items.find((item) => item.person_id_name === "ann").id;
+  await ann.ok("PATCH", "/api/profiles/" + mine, { wakes: "07:30" });
+  assert.equal(await ann.status("PATCH", "/api/profiles/" + mine, { wakes: "25:00" }), 400);
+  assert.equal(await olive.status("PATCH", "/api/profiles/" + mine, { about: "x" }), 403);
+  const strict = defineTable("profiles", { columns: { person_id: author({ unique: true }), about: text() }, read: "member", create: "nobody", update: "author", delete: "nobody" });
+  assert.throws(() => app({ plugins: [accounts({ signup: true, profile: "profiles" })], tables: [strict] }), /about/);
+});
+
+test("a long text fits through the table's own API, and a wrong short password is just wrong", async () => {
+  const { ann, guest } = await start({ tables: [defineTable("posts", { ...open, columns: { by_id: author(), words: text({ max: 30_000 }) }, api: "/api/posts" })] });
+  await ann.ok("POST", "/api/posts", { words: "é".repeat(30_000) });
+  assert.equal(await ann.status("POST", "/api/posts", { words: "x".repeat(400_000) }), 413);
+  assert.equal(await guest.status("POST", "/api/accounts/signin", { username: "ann", password: "short" }), 401);
+});
+
+test("only: picks columns, and the audit names every part of the app with an open database", async () => {
+  const list = notes();
+  const site = app({
+    tables: [list], modules: [d1(), sessions(), rateLimits({ bindings: { signin: "SIGNIN_LIMITER", write: "WRITE_LIMITER" } }), defineModule({ id: "mine", services: { mine: () => 1 } })],
+    routes: (r) => r.get("/api/titles", { who: "member" }, async (ctx) => json({ items: await ctx.table(list).list({ only: ["title"] }) })),
+  });
+  const env = makeEnv();
+  const ann = await client(startApp(site, env), env).signUp("ann");
+  await ann.ok("POST", "/api/notes", { title: "a", body: "long" });
+  assert.deepEqual(Object.keys((await ann.ok("GET", "/api/titles")).items[0]).sort(), ["id", "title"]);
+  assert.deepEqual(site.audit().openDatabase, ["mine"]);
 });

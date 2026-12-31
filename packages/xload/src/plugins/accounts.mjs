@@ -125,12 +125,14 @@ ${extraFields}
 </form>`;
 }
 
-export function accounts({ setupPath = "/setup", signinPath = "/signin", signupPath = "/signup", signup = false } = {}) {
+export function accounts({ setupPath = "/setup", signinPath = "/signin", signupPath = "/signup", signup = false, profile = null } = {}) {
+  // profile: "profiles" gives every new account its own row in that table.
+  const welcome = (ctx, id) => (profile ? ctx.tableAsApp(profile).create({ [ctx.app.tables.find((table) => table.name === profile).author]: id }) : null);
   return definePlugin({
     id: "accounts",
     description: "Owner setup, sign in and sign out",
     requires: ["d1", "sessions", "rate-limits"],
-    viewer: { current: currentUser, table: "xload_users", id: "id", name: "username", signin: signinPath },
+    viewer: { current: currentUser, table: "xload_users", id: "id", name: "username", signin: signinPath, profile },
     migrations: [{ name: "xload_users", sql: ACCOUNTS_MIGRATION }],
     assets: new URL("./accounts/", import.meta.url),
     client: { scripts: ["/_xload/plugins/accounts/accounts.js"] },
@@ -190,10 +192,13 @@ ${signup ? html`<a class="xload-nav-signup" href="${signupPath}">${say(ctx, "acc
           + "SELECT ?, ?, ?, ?, 'owner', ? WHERE NOT EXISTS (SELECT 1 FROM xload_users WHERE role = 'owner')",
         ).bind(id, username, salt, hash, nowSeconds()).run();
         if (!(Number(result.meta?.changes) > 0)) throw new HttpError(409, "The owner account already exists.", { code: "already_set_up" });
+        await welcome(ctx, id);
         return withCookie({ ok: true, username }, await ctx.signIn(id), 201);
       });
       router.post("/api/accounts/signin", OPEN, async (ctx) => {
-        const { username, password } = readCredentials(await readJson(ctx.request));
+        const { username, password } = await readJson(ctx.request);
+        // Something that can't be right gets the same answer as a wrong guess.
+        if (typeof username !== "string" || !USERNAME.test(username) || !isValidPassword(password)) throw new HttpError(401, MESSAGES.en["errors.badCredentials"], { code: "bad_credentials" });
         const row = await ctx.db.prepare("SELECT id, salt, hash FROM xload_users WHERE username = ?").bind(username).first();
         const ok = await verifyPassword(password, row?.salt ?? DUMMY.salt, row?.hash ?? DUMMY.hash, ctx.env.PASSWORD_PEPPER);
         if (!row || !ok) throw new HttpError(401, MESSAGES.en["errors.badCredentials"], { code: "bad_credentials" });
@@ -210,7 +215,8 @@ ${signup ? html`<a class="xload-nav-signup" href="${signupPath}">${say(ctx, "acc
             + "WHERE NOT EXISTS (SELECT 1 FROM xload_users WHERE username = ?2)",
           ).bind(id, username, salt, hash, nowSeconds()).run();
           if (!(Number(result.meta?.changes) > 0)) throw new HttpError(409, "That username is taken.", { code: "username_taken" });
-          return withCookie({ ok: true, username }, await ctx.signIn(id), 201);
+          await welcome(ctx, id);
+        return withCookie({ ok: true, username }, await ctx.signIn(id), 201);
         });
       }
       router.post("/api/accounts/password", { who: "member", limit: "signin", bypassRules: REASON }, async (ctx) => {
