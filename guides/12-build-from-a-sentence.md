@@ -65,7 +65,8 @@ All take `{ optional, default, unique, read, write }`. A column's `read` and
   can attach something to a row they can't see. If a child really should
   outlive its parent's visibility, say so: `ref("shops", { standsAlone: "receipts stay after the shop closes" })`.
 - Deleting a row deletes the rows under it (an `optional` ref is emptied instead).
-- `update` and `delete` also need `read`.
+- `update` and `delete` also need `read`. Only taking back your own row works
+  without it, when the delete rule has `"author"`.
 - After a move (`list_id` changed) the row must still be yours to update.
 
 **A status only some may set:** say it per value, and name every value:

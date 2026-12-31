@@ -117,6 +117,8 @@ export function checkWho(who, where) {
   return who;
 }
 
+const namesAuthor = (rule) => rule.word === "author" || [...(rule.rules ?? []), ...(rule.then ? [rule.then] : [])].some(namesAuthor);
+
 // --- rules to SQL --------------------------------------------------------------
 
 export const TRUE = "1";
@@ -217,7 +219,7 @@ export class RuleCompiler {
     return `EXISTS (SELECT 1 FROM ${target.name} ${alias} WHERE ` + andSql([`${alias}.id = ${column(name)}`, inside]).replace(/^\((.*)\)$/s, "$1") + ")";
   }
 
-  // The full answer for a stored row. Changing or deleting needs reading too,
+  // The full answer for a stored row. Changing or deleting needs reading too
   // and a row is never more visible than the rows it belongs to.
   row(table, action, column) {
     const read = this.rule(table.rules.read, table, column, "read");
@@ -225,7 +227,12 @@ export class RuleCompiler {
       .filter((name) => !table.columns[name].standsAlone && !(table.rules.read.op === "inherit" && table.rules.read.column === name && (table.rules.read.action ?? "read") === "read"))
       .map((name) => this.visibleParent(table, name, column));
     const visible = andSql([read, ...parents]);
-    return action === "read" || visible === FALSE ? visible : andSql([visible, this.rule(table.rules[action], table, column, action)]);
+    if (action === "read") return visible;
+    // One exception: what you wrote yourself you can always take back when the
+    // delete rule names the author, even after losing sight of it.
+    const mine = action === "delete" && namesAuthor(table.rules.delete) ? this.isMe(column(table.author)) : FALSE;
+    const reach = orSql([visible, mine]);
+    return reach === FALSE ? FALSE : andSql([reach, this.rule(table.rules[action], table, column, action)]);
   }
 
   visibleParent(table, name, column) {

@@ -450,3 +450,27 @@ test("only: picks columns, and the audit names every part of the app with an ope
   assert.deepEqual(Object.keys((await ann.ok("GET", "/api/titles")).items[0]).sort(), ["id", "title"]);
   assert.deepEqual(site.audit().openDatabase, ["mine"]);
 });
+
+test("what you wrote can still be taken back after you lose sight of it, and only by you", async () => {
+  const clubs = defineTable("clubs", {
+    columns: { owner_id: author(), name: text() },
+    read: ["author", among("club_people", { person: "person_id", match: { club_id: "id" } })], create: "member", update: "author", delete: "author", api: "/api/clubs",
+  });
+  const people = defineTable("club_people", {
+    columns: { club_id: ref("clubs"), person_id: person() },
+    read: inherit("club_id"), create: inherit("club_id", "update"), update: "nobody", delete: inherit("club_id", "update"), api: "/api/people",
+  });
+  const words = defineTable("club_words", {
+    columns: { club_id: ref("clubs"), by_id: author(), words: text() },
+    read: inherit("club_id"), create: inherit("club_id", "read"), update: "author", delete: ["author", inherit("club_id", "update")], api: "/api/words",
+  });
+  const { ann, bob, cid } = await start({ tables: [clubs, people, words] });
+  const { id: club_id } = await ann.ok("POST", "/api/clubs", { name: "secret" });
+  const { id: seat } = await ann.ok("POST", "/api/people", { club_id, person_id: await bob.id() });
+  const { id } = await bob.ok("POST", "/api/words", { club_id, words: "oops" });
+  await ann.ok("DELETE", "/api/people/" + seat);
+  assert.equal(await bob.status("GET", "/api/words/" + id), 404);
+  assert.equal(await bob.status("PATCH", "/api/words/" + id, { words: "hi" }), 404);
+  assert.equal(await cid.status("DELETE", "/api/words/" + id), 404);
+  await bob.ok("DELETE", "/api/words/" + id);
+});
