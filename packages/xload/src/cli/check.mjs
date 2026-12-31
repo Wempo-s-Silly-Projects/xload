@@ -20,25 +20,7 @@
 
 // `xload check`: starts the app (so a missing rule fails here) and prints who
 // may read and change what, on one page a person can read.
+import { report } from "./check-report.mjs";
 import { loadApp } from "./sync.mjs";
-
-export function report({ tables, routes }) {
-  const lines = [];
-  for (const table of tables) {
-    lines.push(`table ${table.name}`, `  read    ${table.read}`, `  create  ${table.create}`, `  update  ${table.update}`, `  delete  ${table.delete}`);
-    if (table.tally) lines.push(`  count   ${table.tally}`);
-    for (const [name, rules] of Object.entries(table.columns)) {
-      lines.push(`  ${name}: ` + Object.entries(rules).map(([side, rule]) => `${side} ${rule}`).join(", "));
-    }
-    for (const note of table.notes) lines.push("  note: " + note);
-  }
-  lines.push("routes");
-  for (const route of routes) {
-    lines.push(`  ${route.method.padEnd(6)} ${route.path}  ${route.who}` + (route.limit ? `, limit ${route.limit}` : ""));
-  }
-  const bypasses = routes.filter((route) => route.bypassRules);
-  lines.push(`routes that skip the table rules: ${bypasses.length}`, ...bypasses.map((route) => `  ${route.method} ${route.path}: ${route.bypassRules}`));
-  return lines.join("\n");
-}
 
 export const check = async (root) => report((await loadApp(root)).audit());
