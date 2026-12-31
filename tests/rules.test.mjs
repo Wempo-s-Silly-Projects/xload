@@ -392,6 +392,31 @@ test("room: the last place goes to one person, and places can't drop below what'
   assert.throws(() => app({ tables: [slots, defineTable("b2", { ...open, columns: { who_id: author(), slot_id: ref("slots") }, room: { in: "slot_id", places: "title" } })] }), /places/);
 });
 
+test("a rule's value can be a list: any of these", async () => {
+  const slots = defineTable("slots", {
+    columns: { title: text(), state: oneOf(["draft", "open", "late"], { write: "staff" }) }, read: "anyone", create: "staff", update: "staff", delete: "staff", api: "/api/slots",
+  });
+  const bookings = defineTable("bookings", {
+    columns: { slot_id: ref("slots"), who_id: author(), status: oneOf(["booked", "came", "cancelled"], { default: "booked", write: "staff" }) },
+    read: [when({ status: ["came", "cancelled"] }), "author", "staff"], create: every("member", parentIs("slot_id", { state: ["open", "late"] })), update: "staff", delete: "author", api: "/api/bookings",
+    room: { in: "slot_id", places: 1, where: { status: ["booked", "came"] } },
+  });
+  const { ann, bob, owner, guest } = await start({ tables: [slots, bookings] });
+  const make = async (state) => (await owner.ok("POST", "/api/slots", { title: "bikes", state })).id;
+  assert.equal(await ann.status("POST", "/api/bookings", { slot_id: await make("draft") }), 403);
+  const slot_id = await make("late");
+  const { id } = await ann.ok("POST", "/api/bookings", { slot_id });
+  assert.equal((await guest.ok("GET", "/api/bookings")).total, 0);
+  await owner.ok("PATCH", "/api/bookings/" + id, { status: "came" });
+  assert.equal((await guest.ok("GET", "/api/bookings")).total, 1);
+  assert.equal(await bob.status("POST", "/api/bookings", { slot_id }), 409);
+  await owner.ok("PATCH", "/api/bookings/" + id, { status: "cancelled" });
+  await bob.ok("POST", "/api/bookings", { slot_id });
+  for (const status of [[], ["booked", "gone"]]) {
+    assert.throws(() => app({ tables: [slots, defineTable("b2", { ...open, columns: { who_id: author(), slot_id: ref("slots"), status: oneOf(["booked"], { write: "staff" }) }, room: { in: "slot_id", places: 1, where: { status } } })] }), /list|one of/);
+  }
+});
+
 test("parentIs: comments only under a live story; per-value write rules on a status", async () => {
   const stories = defineTable("stories", {
     columns: { writer_id: author(), title: text(), status: oneOf(["draft", "ready", "live"], { default: "draft", write: { live: "staff", draft: "author", ready: "author" } }) },

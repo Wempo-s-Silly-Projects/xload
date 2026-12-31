@@ -32,7 +32,7 @@
 import { randomToken, nowSeconds } from "./crypto.mjs";
 import { HttpError } from "./http.mjs";
 import { FILE_TYPES, sniffFile } from "./files.mjs";
-import { ACTIONS, Binder, FALSE, RuleCompiler, SQL_WORDS, andSql, checkRuleColumns, describeRule, isRule, openToMembers, orSql, parseRule, sqlName } from "./rules.mjs";
+import { ACTIONS, Binder, FALSE, RuleCompiler, SQL_WORDS, andSql, checkRuleColumns, checkValue, describeRule, isRule, openToMembers, orSql, parseRule, sqlName } from "./rules.mjs";
 
 const NAME = /^[a-z][a-z0-9_]{0,40}$/;
 const COLUMN = /^[a-z][A-Za-z0-9_]{0,40}$/;
@@ -298,7 +298,7 @@ export function defineTable(name, spec) {
     const { in: column, places, where = {} } = spec.room ?? {};
     if (columns[has(column)].type !== "ref") throw new TypeError(`table ${name}: room.in needs a ref() column`);
     if (typeof places !== "string" && !(Number.isInteger(places) && places > 0)) throw new TypeError(`table ${name}: room.places is a number, or a column of ${columns[column].table}`);
-    for (const [key, value] of Object.entries(where)) columns[has(key)].toDb(value);
+    for (const [key, value] of Object.entries(where)) checkValue(columns[has(key)], value);
     room = Object.freeze({ in: column, places, where: Object.freeze({ ...where }) });
   }
   if (spec.openJoin !== undefined && (typeof spec.openJoin !== "string" || spec.openJoin.length < 5)) throw new TypeError(`table ${name}: openJoin is the reason, in words`);
@@ -332,7 +332,7 @@ function checkCount(table, name, item, tables) {
   for (const key of [by, ...Object.keys(filter)]) {
     if (!other.tally.by.includes(key)) throw new TypeError(`${where}: add "${key}" to tally.by of ${other.name} if people may know that count`);
   }
-  for (const [key, value] of Object.entries(filter)) if (value !== null) other.columns[key].toDb(value);
+  for (const [key, value] of Object.entries(filter)) checkValue(other.columns[key], value);
 }
 
 // checkTables(list) -> Map(name -> table). Throws on anything the rules can't

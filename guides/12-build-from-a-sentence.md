@@ -89,6 +89,11 @@ To hide the number from some people: `countOf("claims", "giftId", {}, { read: am
 | `every(a, b)` | both |
 | `"nobody"` | no one |
 
+A value can be a list, here and in `room` and `countOf`: `when({ status: ["open", "late"] })`.
+Staff rules include the owner. There's no "everyone except": for "not on your
+own post", write the route yourself (your route wins over the built-in one
+with the same path) and end it in `ctx.table(...).create(...)`, so the rules still hold.
+
 **What you get for free:**
 
 - A row is never more visible than the row its `ref()` points at, and nobody
@@ -287,7 +292,8 @@ Xload starts out small: it fits Cloudflare's free plan and loads nothing from
 other sites. Those are starting settings, not rules. The owner can use a paid
 plan, other bindings (R2, KV, queues; see [modules](05-modules.md)), statistics
 or ads, and picks the app's license: any, open or not ([LICENSE-APPS.md](../LICENSE-APPS.md)).
-Don't add one unasked. If they ask for it, add it, without a lecture:
+Don't add one unasked,
+and leave the notice at the top of our templates out of your files. If they ask for it, add it, without a lecture:
 
 ```js
 createApp({

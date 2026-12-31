@@ -63,6 +63,14 @@ export function parseRule(value, where = "rule") {
   throw new TypeError(`${where}: ${value === undefined ? "missing" : `"${String(value)}" isn't a rule`}. ${RULE_HELP}`);
 }
 
+// A rule's value: null, one value, or a list (any of these).
+export function checkValue(column, value) {
+  if (Array.isArray(value)) {
+    if (value.length === 0) throw new TypeError("an empty list matches nothing");
+    for (const one of value) checkValue(column, one);
+  } else if (value !== null) column.toDb(value);
+}
+
 const plain = (value) => value !== null && typeof value === "object" && !Array.isArray(value) && Object.keys(value).length > 0;
 
 export const personIn = (column) => new Rule("person", { column: String(column) });
@@ -105,9 +113,9 @@ export function describeRule(rule) {
     case "any": return rule.rules.map(describeRule).join(" or ");
     case "all": return "(" + rule.rules.map(describeRule).join(" and ") + ")";
     case "person": return `the person in ${rule.column}`;
-    case "when": return `${describeRule(rule.then)} when ${Object.entries(rule.values).map(([k, v]) => `${k} is ${v}`).join(" and ")}`;
+    case "when": return `${describeRule(rule.then)} when ${Object.entries(rule.values).map(([k, v]) => `${k} is ${[v].flat().join(" or ")}`).join(" and ")}`;
     case "inherit": return `whoever may ${rule.action ?? "do that to"} its ${rule.column}`;
-    case "parent": return `anyone while its ${rule.column} has ${Object.entries(rule.values).map(([k, v]) => `${k} ${v}`).join(" and ")}`;
+    case "parent": return `anyone while its ${rule.column} has ${Object.entries(rule.values).map(([k, v]) => `${k} ${[v].flat().join(" or ")}`).join(" and ")}`;
     default: return `people listed in ${rule.table}`;
   }
 }
@@ -180,6 +188,7 @@ export class RuleCompiler {
   }
 
   equals(sql, column, value) {
+    if (Array.isArray(value)) return orSql(value.map((one) => this.equals(sql, column, one)));
     return value === null ? `${sql} IS NULL` : `${sql} = ${this.binder.add(column.toDb(value))}`;
   }
 
@@ -278,13 +287,13 @@ export function checkRuleColumns(rule, table, tables, where) {
     if (item.op === "person" && !["person", "author"].includes(need(table, item.column).type)) {
       throw new TypeError(`${where}: personIn("${item.column}") needs a person() column`);
     }
-    if (item.op === "when") for (const [name, value] of Object.entries(item.values)) if (value !== null) need(table, name).toDb(value);
+    if (item.op === "when") for (const [name, value] of Object.entries(item.values)) checkValue(need(table, name), value);
     if (item.op === "inherit" && need(table, item.column).type !== "ref") throw new TypeError(`${where}: inherit("${item.column}") needs a ref() column`);
     if (item.op === "parent") {
       const column = need(table, item.column);
       if (column.type !== "ref") throw new TypeError(`${where}: parentIs("${item.column}") needs a ref() column`);
       const target = tables.get(column.table);
-      for (const [name, value] of Object.entries(item.values)) if (target && value !== null) need(target, name).toDb(value);
+      for (const [name, value] of Object.entries(item.values)) if (target) checkValue(need(target, name), value);
     }
     if (item.op === "among") {
       const other = tables.get(item.table);
@@ -294,7 +303,7 @@ export function checkRuleColumns(rule, table, tables, where) {
         need(other, theirs);
         need(table, ours);
       }
-      for (const [name, value] of Object.entries(item.where)) if (value === null) need(other, name); else need(other, name).toDb(value);
+      for (const [name, value] of Object.entries(item.where)) checkValue(need(other, name), value);
       if (openToMembers(other.rules.create) && !other.openJoin) {
         throw new TypeError(`${where}: being listed in ${other.name} gives access, but any member may add rows there, so anyone could let themselves in. `
           + `Tighten ${other.name}'s create rule (for example inherit(...)), or say openJoin: "why joining is open to everyone".`);
