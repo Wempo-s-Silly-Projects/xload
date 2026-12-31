@@ -75,9 +75,9 @@ function checkServices(modules) {
 
 const OWN_MODULES = new Set(["d1", "sessions", "i18n", "rate-limits"]);
 const SAFE_METHODS = new Set(["GET", "HEAD", "OPTIONS"]);
-// (On Workers a service binding such as ASSETS answers to every method name;
-// a database has no fetch.)
-const isDatabase = (value) => value !== null && typeof value === "object" && typeof value.prepare === "function" && typeof value.batch === "function" && typeof value.fetch !== "function";
+// (On Workers a service binding such as ASSETS answers to every method name,
+// even one nobody made up yet. A database doesn't.)
+const isDatabase = (value) => value !== null && typeof value === "object" && typeof value.prepare === "function" && typeof value.batch === "function" && typeof value.xloadNoSuchMethod !== "function";
 const CLOSED = "Raw SQL skips the table rules. Use ctx.table(...), or give this route or page bypassRules: \"the reason\".";
 
 // What handlers get as ctx.env: everything except the database itself.
