@@ -28,8 +28,8 @@ import {
   accounts, client, makeEnv, startApp,
 } from "./helpers.mjs";
 import {
-  among, author, countOf, created, createApp, d1, defineModule, defineTable, definePage, email, every, file, flag, html, inherit, integer, json, link, not, oneOf, person,
-  number, parentIs, personIn, rateLimits, ref, sessions, text, time, updated, when,
+  among, author, countOf, created, createApp, d1, day, defineModule, defineTable, definePage, email, every, file, flag, html, inherit, integer, json, link, not, oneOf, person,
+  number, parentIs, personIn, rateLimits, ref, roomLeft, sessions, steps, text, time, updated, when,
 } from "../packages/xload/src/index.mjs";
 
 const open = { read: "anyone", create: "member", update: "author", delete: "author" };
@@ -369,7 +369,7 @@ test("room: the last place goes to one person, and places can't drop below what'
     columns: { title: text(), places: integer({ min: 0 }) }, read: "anyone", create: "staff", update: "staff", delete: "staff", api: "/api/slots",
   });
   const bookings = defineTable("bookings", {
-    columns: { slot_id: ref("slots"), who_id: author(), status: oneOf(["booked", "cancelled"], { default: "booked" }) },
+    columns: { slot_id: ref("slots"), who_id: author(), status: oneOf(["booked", "cancelled"], { default: "booked", write: "author" }) },
     read: ["author", "staff"], create: "member", update: "author", delete: "author", api: "/api/bookings",
     room: { in: "slot_id", places: "places", where: { status: "booked" } },
   });
@@ -532,4 +532,80 @@ test("countOf: a number from another table in every list, only where that table 
   assert.deepEqual((await guest.ok("GET", "/api/tools?sort=-loanCount")).items.map((item) => [item.name, item.loanCount, item.outNow]), [["saw", 2, 1], ["axe", 0, 0]]);
   assert.equal((await guest.ok("GET", "/api/tools?loanCount=2")).total, 1);
   assert.equal(await owner.status("PATCH", "/api/tools/" + saw.id, { loanCount: 9 }), 400);
+});
+
+test("moving a row is making one over there: update rights alone don't get it into someone else's club", async () => {
+  const clubs = defineTable("clubs", { columns: { host_id: author(), name: text() }, read: "anyone", create: "member", update: "author", delete: "author", openJoin: "whoever starts a club hosts it", api: "/api/clubs" });
+  const inClub = among("clubs", { person: "host_id", match: { id: "clubId" } });
+  const posts = defineTable("posts", { columns: { clubId: ref("clubs"), body: text(), writer: author({ username: true }) }, read: inClub, create: inClub, update: "author", delete: "author", api: ["/api/posts", "/api/clubs/:clubId/posts"] });
+  const { ann, bob, guest } = await people({ tables: [clubs, posts] });
+  const mine = await ann.ok("POST", "/api/clubs", { name: "a" });
+  const other = await ann.ok("POST", "/api/clubs", { name: "b" });
+  const theirs = await bob.ok("POST", "/api/clubs", { name: "c" });
+  const { id } = await ann.ok("POST", `/api/clubs/${mine.id}/posts`, { body: "hello", clubId: theirs.id });
+  assert.equal((await ann.ok("GET", "/api/posts/" + id)).item.clubId, mine.id);
+  assert.equal(await ann.status("PATCH", "/api/posts/" + id, { clubId: theirs.id }), 403);
+  assert.equal((await bob.ok("GET", `/api/clubs/${theirs.id}/posts`)).total, 0);
+  await ann.ok("PATCH", "/api/posts/" + id, { clubId: mine.id, body: "same place" });
+  await ann.ok("PATCH", "/api/posts/" + id, { clubId: other.id });
+  assert.equal((await ann.ok("GET", `/api/clubs/${mine.id}/posts?clubId=${other.id}`)).total, 0);
+  assert.equal((await ann.ok("GET", `/api/clubs/${other.id}/posts?q=SAME`)).total, 1);
+  assert.equal((await guest.ok("GET", `/api/clubs/${other.id}/posts`)).total, 0);
+  assert.equal(await bob.status("POST", `/api/clubs/${mine.id}/posts`, { body: "x" }), 403);
+  assert.throws(() => defineTable("a", { ...open, columns: { owner_id: author(), b: text() }, api: "/api/x/:b/a" }), /ref\(\)/);
+});
+
+test("steps: a status starts at the start and moves only by its named steps, for the people named", async () => {
+  assert.throws(() => defineTable("a", { ...open, columns: { owner_id: author(), status: oneOf(["new", "done"], { default: "new" }) } }), /who may set it[\s\S]*steps/);
+  assert.throws(() => defineTable("a", { ...open, columns: { owner_id: author(), isClosed: flag(), closed: flag() } }), /"closed"/);
+  assert.throws(() => steps("a", { go: { to: "b", who: "staff" } }), /from/);
+  assert.throws(() => steps("a", { go: { from: "a", to: "b" } }), /missing/);
+  const answers = defineTable("answers", {
+    columns: {
+      pupil: author({ username: true }), body: text(), grade: integer({ optional: true, min: 1, max: 10, write: "staff" }), remark: text({ optional: true, write: "staff" }),
+      status: steps("new", { grade: { from: "new", to: "graded", who: "staff", needs: "grade", takes: ["remark"] }, withdraw: { from: ["new"], to: "gone", who: "author" } }),
+    },
+    read: ["author", "staff"], create: "member", update: when({ status: "new" }, "author"), delete: "nobody", api: "/api/answers",
+  });
+  const { ann, bob, guest, owner } = await people({ tables: [answers] });
+  assert.equal(await ann.status("POST", "/api/answers", { body: "4", status: "graded" }), 400);
+  const { id } = await ann.ok("POST", "/api/answers", { body: "4" });
+  const at = "/api/answers/" + id;
+  assert.equal((await ann.ok("GET", at)).item.status, "new");
+  assert.equal(await ann.status("PATCH", at, { status: "graded" }), 400);
+  assert.equal(await ann.status("POST", at + "/grade", { grade: 10 }), 403);
+  assert.equal(await bob.status("POST", at + "/withdraw"), 404);
+  assert.equal(await guest.status("POST", at + "/withdraw"), 404);
+  assert.equal(await owner.status("POST", at + "/grade", { remark: "hm" }), 400);
+  await owner.ok("POST", at + "/grade", { grade: 2, remark: "hm" });
+  assert.equal(await owner.status("POST", at + "/grade", { grade: 9 }), 409);
+  assert.equal(await ann.status("POST", at + "/withdraw"), 409);
+  const next = "/api/answers/" + (await ann.ok("POST", "/api/answers", { body: "5" })).id;
+  assert.equal(await owner.status("POST", next + "/grade", { grade: 9, body: "hacked" }), 400);
+  await owner.ok("POST", next + "/grade", { grade: 9 });
+  assert.deepEqual([(await ann.ok("GET", next)).item.grade, (await ann.ok("GET", next)).item.body], [9, "5"]);
+  assert.equal(await ann.status("PATCH", next, { body: "6" }), 403);
+});
+
+test("roomLeft counts down, a unique rule can cover only some rows, and columns may be SQL words", async () => {
+  const classes = defineTable("classes", { columns: { from: day(), order: integer({ default: 1 }), mats: integer({ min: 1 }), matsLeft: roomLeft("signups") }, read: "anyone", create: "staff", update: "staff", delete: "staff", api: "/api/classes" });
+  const signups = defineTable("signups", {
+    columns: { classId: ref("classes"), member: author({ username: true }), to: text({ optional: true }), group: file({ optional: true }), status: steps("coming", { cancel: { from: "coming", to: "cancelled", who: "author" } }) },
+    read: "author", create: "member", update: "author", delete: "nobody", api: ["/api/signups", "/api/classes/:classId/signups"],
+    room: { in: "classId", places: "mats", where: { status: "coming" } }, unique: [{ columns: ["classId", "member"], where: { status: "coming" } }],
+    tally: { who: "anyone", by: ["classId", "status"] },
+  });
+  const { ann, bob, guest, owner } = await people({ tables: [classes, signups] });
+  const { id } = await owner.ok("POST", "/api/classes", { from: "2027-01-31", mats: 1, order: 3 });
+  const left = async () => (await guest.ok("GET", "/api/classes?from=2027-01-31&sort=order,-from&matsLeft=" + 0)).total;
+  const mine = await ann.ok("POST", `/api/classes/${id}/signups`, { to: "back row" });
+  assert.equal(await left(), 1);
+  assert.equal(await bob.status("POST", "/api/signups", { classId: id }), 409);
+  await ann.ok("POST", `/api/signups/${mine.id}/cancel`);
+  assert.equal((await guest.ok("GET", "/api/classes/" + id)).item.matsLeft, 1);
+  await ann.ok("POST", "/api/signups", { classId: id });
+  assert.equal(await ann.status("POST", "/api/signups", { classId: id }), 409);
+  await ann.ok("PATCH", "/api/signups/" + mine.id, { to: "front" });
+  assert.equal((await ann.ok("GET", "/api/signups?q=FRONT")).items[0].to, "front");
+  await owner.ok("PATCH", "/api/classes/" + id, { from: "2027-02-01" });
 });

@@ -26,6 +26,9 @@
 //   POST   /api/notes          201 { id }  JSON, or multipart/form-data with files
 //   PATCH  /api/notes/:id      { ok: true }
 //   DELETE /api/notes/:id      { ok: true }
+//   GET    /api/notes/:id/photo   the picture in a file() column
+//   POST   /api/notes/:id/send    { ok: true }  a step of a steps() column
+// api: "/api/lists/:list_id/notes" is the GET and POST above for one list.
 import { HttpError, fileHeaders, json, readForm, securityHeaders } from "@xload/experience";
 
 const OPTIONS = new Set(["page", "limit", "order", "sort", "q", "total"]);
@@ -48,36 +51,49 @@ const jsonMaximum = (table) => Math.min(16_384 + Object.values(table.columns).re
 export function addTableRoutes(router, table) {
   const body = (request) => readForm(request, 2_000_000, jsonMaximum(table));
   const anyone = Object.freeze({ who: "anyone", table: table.name });
-  if (table.api) {
-    router.get(table.api, anyone, async (ctx) => {
-      const { where, ...options } = readQuery(ctx.url.searchParams);
+  for (const path of table.api) {
+    const inside = path.includes("/:");
+    router.get(path, anyone, async (ctx) => {
+      const { where: asked, ...options } = readQuery(ctx.url.searchParams);
+      const where = { ...asked, ...ctx.params };
       const rows = ctx.table(table);
       const items = await rows.list({ ...options, where, names: true });
       return json(ctx.url.searchParams.get("total") !== "0" ? { items, total: await rows.count(where, options) } : { items });
     });
-    router.get(table.api + "/:id", anyone, async (ctx) => {
+    if (!closed(table.rules.create)) {
+      router.post(path, anyone, async (ctx) => json({ id: await ctx.table(table).create({ ...await body(ctx.request), ...ctx.params }) }, 201));
+    }
+    if (inside) continue;
+    router.get(path + "/:id", anyone, async (ctx) => {
       const item = await ctx.table(table).get(ctx.params.id, { names: true, can: true });
       if (!item) throw new HttpError(404, "Couldn't find that.", { code: "not_found" });
       return json({ item });
     });
-    if (!closed(table.rules.create)) {
-      router.post(table.api, anyone, async (ctx) => json({ id: await ctx.table(table).create(await body(ctx.request)) }, 201));
+    // steps(): POST /api/loans/:id/lend
+    for (const step of Object.values(table.columns).flatMap((item) => Object.keys(item.moves ?? {}))) {
+      router.post(`${path}/:id/${step}`, anyone, async (ctx) => {
+        const { headers, body: sent } = ctx.request;
+        const hasBody = sent !== null && headers.get("Content-Length") !== "0" && headers.has("Content-Type");
+        await ctx.table(table).step(ctx.params.id, step, hasBody ? await body(ctx.request) : {});
+        return json({ ok: true });
+      });
     }
     if (!closed(table.rules.update)) {
-      router.patch(table.api + "/:id", anyone, async (ctx) => {
+      router.patch(path + "/:id", anyone, async (ctx) => {
         await ctx.table(table).update(ctx.params.id, await body(ctx.request));
         return json({ ok: true });
       });
     }
     if (!closed(table.rules.delete)) {
-      router.delete(table.api + "/:id", anyone, async (ctx) => {
+      router.delete(path + "/:id", anyone, async (ctx) => {
         await ctx.table(table).remove(ctx.params.id);
         return json({ ok: true });
       });
     }
   }
-  for (const name of table.files) {
-    router.get(`/files/${table.name}/:id/${name}`, anyone, async (ctx) => {
+  const places = [`/files/${table.name}`, ...table.api.filter((path) => !path.includes("/:"))];
+  for (const [name, place] of table.files.flatMap((file) => places.map((path) => [file, path]))) {
+    router.get(`${place}/:id/${name}`, anyone, async (ctx) => {
       const found = await ctx.table(table).readFile(ctx.params.id, name);
       if (!found) throw new HttpError(404, "Couldn't find that.", { code: "not_found" });
       return new Response(found.bytes, { headers: securityHeaders(new Headers(fileHeaders(found.type))) });

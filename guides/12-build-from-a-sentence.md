@@ -53,8 +53,8 @@ export default createApp({
 
 **Column types:** `text({ max, min })`, `link()`, `email({ read })`,
 `day()` ("2027-03-09"), `time()` ("07:30"), `oneOf(["open", "done"])`, `integer({ min, max })`,
-`number({ min, max })`, `flag()` (false unless set), `ref("table")`,
-`person()` (someone else), `author()`, `created()`, `updated()`, `countOf()`,
+`number({ min, max })`, `flag()` (false unless set), `steps()` (a status), `ref("table")`,
+`person()` (someone else), `author()`, `created()`, `updated()`, `countOf()`, `roomLeft()`,
 `file({ types, maxBytes })` (png, jpeg, gif, webp, pdf; up to 1.8 MB, in D1).
 All take `{ optional, default, unique, read, write }`. **A column is required
 unless it says `optional: true` or has a `default`**, so something filled in
@@ -71,6 +71,7 @@ person's id, with the username beside it as `<column>_name`.
 `countOf("loans", "toolId", { status: "out" })`, is how many rows over there
 point at this one. Nothing is stored, and it sorts and filters like any number. The
 other table has to allow it: `tally: { who: "anyone", by: ["toolId", "status"] }`.
+To hide the number from some people: `countOf("claims", "giftId", {}, { read: among(...) })`.
 
 **Rules:**
 
@@ -95,13 +96,32 @@ other table has to allow it: `tally: { who: "anyone", by: ["toolId", "status"] }
 - Deleting a row deletes the rows under it (an `optional` ref is emptied instead).
 - `update` and `delete` also need `read`. Only taking back your own row works
   without it, when the delete rule has `"author"`.
-- After a move (`list_id` changed) the row must still be yours to update.
+- Moving a row (`list_id` changed) needs the `create` rule over there too, and
+  after it the row must still be yours to update.
 
-**A status only some may set:** say it per value, and name every value:
+**A status** (asked, lent, back; draft, open; waiting, approved) is `steps()`:
+where it starts, and every way it can move.
 
 ```js
-status: oneOf(["draft", "ready", "live"], { default: "draft", write: { draft: "author", ready: "author", live: "staff" } })
+status: steps("asked", {
+  lend:  { from: "asked", to: "lent", who: "staff" },
+  back:  { from: "lent", to: "back", who: "staff" },
+  grade: { from: ["asked", "back"], to: "graded", who: inherit("task_id", "update"), needs: ["grade"], takes: ["remark"] },
+})
 ```
+
+- With `api: "/api/loans"` you get `POST /api/loans/:id/lend` and so on, so
+  don't write those routes. In your own code: `await ctx.table(loans).step(id, "lend")`.
+- `who` is any rule from the table above, and is separate from the table's
+  `update`. The person must also be able to read the row (else 404). From the wrong status it's a 409.
+- `needs` and `takes` are the fields sent along (must, may). They're usually
+  `optional: true` with `write: "staff"` or so, to keep them out of a plain PATCH.
+- Nobody can set a `steps()` column directly: not when making a row, not with PATCH.
+- "Only while it's still asked": `update: when({ status: "asked" }, "author")`.
+
+An on/off or a choice that matters (`flag()` or `oneOf()` called status, open,
+approved, published ...) has to say who sets it: `flag({ write: "staff" })`. `oneOf` can say it per
+value: `write: { draft: "author", live: "staff" }`.
 
 **Sharing with chosen people** takes a second table:
 
@@ -128,7 +148,8 @@ await ctx.table(votes).tally({ poll_id: id }, "choice");  // { yes: 12, no: 3 }
 ```
 
 `by` names every column used in a question, in the filter as well as after it.
-`unique: [["event_id", "slot"]]` makes double bookings impossible (409).
+`unique: [["event_id", "slot"]]` makes double bookings impossible (409). Only
+among some rows: `unique: [{ columns: ["class_id", "member"], where: { status: "coming" } }]`.
 
 **Only so many places:** `room` counts and writes in one step, so two people
 can't both get the last one (409). `places` is a number or an `integer()`
@@ -137,6 +158,9 @@ column of the row it points at, which then can't drop below what's taken:
 ```js
 room: { in: "slot_id", places: "places", where: { status: "booked" } }   // where is optional
 ```
+
+`placesLeft: roomLeft("bookings")` in the slots table shows what's left. It's
+a count, so bookings needs `tally: { who: "anyone", by: ["slot_id", "status"] }`.
 
 ## Reading and changing rows
 
@@ -179,11 +203,15 @@ await rows.remove(id);
 `search: true` to search only those, or one with `search: false` to skip it.
 `total=0` leaves out the total and saves a count.
 
+**One list inside another:** `api: ["/api/posts", "/api/clubs/:club_id/posts"]`
+adds `GET` and `POST` for one club's posts (`club_id` is the `ref()` column
+here), with the same search, sorting and total.
+
 Use this API whenever it fits, and write routes only for actions (lend, accept,
 publish). A list of your own loses the filters, sorting, search and total.
 
 File columns come back as a path (`/files/recipes/<id>/photo?v=...`) that only
-answers people who may see the row.
+answers people who may see the row; `/api/recipes/<id>/photo` is the same file.
 
 ## Pages and forms
 
@@ -258,3 +286,6 @@ every other column optional or with a default, and can say `create: "nobody"`.
 - Numbers that must add up across rows (stock, balances): use `unique`, `room` or a
   `bypassRules` route with one SQL statement.
 - Photos keep the place they were taken if the phone wrote it into the file.
+- `among()` over a table where any member may add rows lets people in by
+  themselves. Xload refuses that unless the table says `openJoin: "why that's fine"`,
+  for example because its `author()` is the very person who gets access.

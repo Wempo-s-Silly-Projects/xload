@@ -82,6 +82,13 @@ export function parentIs(column, values) {
   return new Rule("parent", { column: String(column), values: Object.freeze({ ...values }) });
 }
 
+// Column names that are SQL words ("from", "order") go into SQL in quotes.
+export const SQL_WORDS = new Set(("abort add all alter analyze and as asc between by case check collate column commit constraint create cross default deferrable delete desc distinct "
+  + "drop else end escape except exists filter foreign from full glob group having if in index inner insert intersect into is isnull join key left like limit match natural "
+  + "not nothing notnull null offset on or order outer over primary references returning right rowid select set table temp then to transaction trigger union unique update "
+  + "using values view when where window with").split(" "));
+export const sqlName = (name) => (SQL_WORDS.has(name.toLowerCase()) ? `"${name}"` : name);
+
 export const isRule = (value) => value instanceof Rule;
 
 export function among(table, { person, match, where = {} } = {}) {
@@ -194,16 +201,16 @@ export class RuleCompiler {
         const target = this.tables.get(table.columns[rule.column].table);
         const alias = "p" + ++this.aliases;
         return `EXISTS (SELECT 1 FROM ${target.name} ${alias} WHERE ` + [`${alias}.id = ${column(rule.column)}`,
-          ...Object.entries(rule.values).map(([name, value]) => this.equals(`${alias}.${name}`, target.columns[name], value))].join(" AND ") + ")";
+          ...Object.entries(rule.values).map(([name, value]) => this.equals(`${alias}.${sqlName(name)}`, target.columns[name], value))].join(" AND ") + ")";
       }
       case "among": {
         if (!this.viewer) return FALSE;
         const other = this.tables.get(rule.table);
         const alias = "a" + ++this.aliases;
         return `EXISTS (SELECT 1 FROM ${other.name} ${alias} WHERE ` + [
-          `${alias}.${rule.person} = ${this.binder.add(this.viewer.id)}`,
-          ...Object.entries(rule.match).map(([theirs, ours]) => `${alias}.${theirs} = ${column(ours)}`),
-          ...Object.entries(rule.where).map(([name, value]) => this.equals(`${alias}.${name}`, other.columns[name], value)),
+          `${alias}.${sqlName(rule.person)} = ${this.binder.add(this.viewer.id)}`,
+          ...Object.entries(rule.match).map(([theirs, ours]) => `${alias}.${sqlName(theirs)} = ${column(ours)}`),
+          ...Object.entries(rule.where).map(([name, value]) => this.equals(`${alias}.${sqlName(name)}`, other.columns[name], value)),
         ].join(" AND ") + ")";
       }
       default: throw new TypeError("Unknown rule " + rule.op);
@@ -214,7 +221,7 @@ export class RuleCompiler {
   parent(table, name, column, action) {
     const target = this.tables.get(table.columns[name].table);
     const alias = "p" + ++this.aliases;
-    const inside = this.row(target, action, (inner) => `${alias}.${inner}`);
+    const inside = this.row(target, action, (inner) => `${alias}.${sqlName(inner)}`);
     if (inside === FALSE) return FALSE;
     return `EXISTS (SELECT 1 FROM ${target.name} ${alias} WHERE ` + andSql([`${alias}.id = ${column(name)}`, inside]).replace(/^\((.*)\)$/s, "$1") + ")";
   }
