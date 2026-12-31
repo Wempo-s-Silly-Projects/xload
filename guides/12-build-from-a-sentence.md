@@ -281,6 +281,23 @@ A profile for everyone: `accounts({ signup: true, profile: "profiles" })` gives
 each new account a row in your `profiles` table. It needs an `author()` column,
 every other column optional or with a default, and can say `create: "nobody"`.
 
+## Up to the app's owner
+
+Xload starts out small: it fits Cloudflare's free plan and loads nothing from
+other sites. Those are starting settings, not rules. The owner can use a paid
+plan, other bindings (R2, KV, queues; see [modules](05-modules.md)), statistics
+or ads. If they ask for it, add it, without a lecture:
+
+```js
+createApp({
+  scripts: ["https://stats.example/count.js"],
+  csp: { "script-src": ["https://stats.example"], "connect-src": ["https://stats.example"] },
+  ...
+});
+```
+
+The rules about who may read and change what always stay on.
+
 ## What Xload can't check for you
 
 - Whether a rule matches the request. `read: "anyone"` on a diary is a

@@ -689,3 +689,12 @@ test("two unique rules never share one index name", async () => {
   }
   assert.throws(() => app({ tables: [seats("seat", [["map_row", "n"]], { map_row: text(), n: text() }), seats("seat_map", [["row", "n"]], { row: text(), n: text() })] }), /same name/);
 });
+
+test("an owner can add an outside script, such as statistics: it's on the page and the CSP lets it through", async () => {
+  const running = startApp(app({ scripts: ["https://stats.example/count.js"], csp: { "script-src": ["https://stats.example"], "connect-src": ["https://stats.example"] }, pages: [definePage({ path: "/", who: "anyone", title: "Hi", render: () => html`<p>hi</p>` })] }), makeEnv());
+  const page = await client(running, makeEnv()).call("GET", "/");
+  const csp = page.headers.get("Content-Security-Policy");
+  assert.match(csp, /script-src [^;]*https:\/\/stats\.example/);
+  assert.match(csp, /connect-src [^;]*https:\/\/stats\.example/);
+  assert.match(await page.text(), /<script type="module" src="https:\/\/stats\.example\/count\.js">/);
+});
