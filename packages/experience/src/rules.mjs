@@ -83,9 +83,9 @@ export function parentIs(column, values) {
 }
 
 // Column names that are SQL words ("from", "order") go into SQL in quotes.
-export const SQL_WORDS = new Set(("abort add all alter analyze and as asc between by case check collate column commit constraint create cross default deferrable delete desc distinct "
+export const SQL_WORDS = new Set(("abort add all alter analyze and as asc autoincrement between by case cast check collate column commit constraint create cross current_date current_time current_timestamp default deferrable delete desc distinct "
   + "drop else end escape except exists filter foreign from full glob group having if in index inner insert intersect into is isnull join key left like limit match natural "
-  + "not nothing notnull null offset on or order outer over primary references returning right rowid select set table temp then to transaction trigger union unique update "
+  + "not nothing notnull null offset on or order outer over primary raise references returning right rowid select set table temp then to transaction trigger union unique update "
   + "using values view when where window with").split(" "));
 export const sqlName = (name) => (SQL_WORDS.has(name.toLowerCase()) ? `"${name}"` : name);
 

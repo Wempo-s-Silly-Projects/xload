@@ -609,3 +609,83 @@ test("roomLeft counts down, a unique rule can cover only some rows, and columns 
   assert.equal((await ann.ok("GET", "/api/signups?q=FRONT")).items[0].to, "front");
   await owner.ok("PATCH", "/api/classes/" + id, { from: "2027-02-01" });
 });
+
+const clubTable = () => defineTable("clubs", { columns: { owner_id: author(), name: text() }, read: "anyone", create: "member", update: "author", delete: "author", api: "/api/clubs" });
+async function clubs(...tables) {
+  const all = await people({ tables: [clubTable(), ...tables] });
+  const make = async (who) => (await who.ok("POST", "/api/clubs", { name: "club" })).id;
+  return { ...all, anns: await make(all.ann), bobs: await make(all.bob) };
+}
+
+test("a move can't carry an approval or a protected value into someone else's club", async () => {
+  const host = inherit("club_id", "update");
+  const { bob, ann, guest, anns, bobs } = await clubs(defineTable("posts", {
+    columns: { club_id: ref("clubs"), by_id: author(), title: text(), pinned: flag({ write: host }), status: steps("waiting", { approve: { from: "waiting", to: "live", who: host } }) },
+    read: [when({ status: "live" }), "author", host], create: "member", update: "author", delete: "author", api: "/api/posts",
+  }));
+  const post = async (extra) => "/api/posts/" + (await bob.ok("POST", "/api/posts", { club_id: bobs, title: "x", ...extra })).id;
+  const live = await post();
+  await bob.ok("POST", live + "/approve");
+  const pinned = await post({ pinned: true });
+  const plain = await post();
+  assert.equal(await bob.status("PATCH", live, { club_id: anns }), 403);
+  assert.equal(await bob.status("PATCH", pinned, { club_id: anns }), 403);
+  assert.equal(await bob.status("PATCH", plain, { club_id: anns, pinned: true }), 403);
+  await bob.ok("PATCH", live, { club_id: bobs, title: "same club" });
+  await bob.ok("PATCH", plain, { club_id: anns });
+  assert.equal((await guest.ok("GET", "/api/posts?club_id=" + anns)).total, 0);
+  assert.equal((await ann.ok("GET", "/api/posts?club_id=" + anns)).total, 1);
+});
+
+test("a move answers to the whole create rule: its when(), an emptied ref, and another person", async () => {
+  const host = inherit("club_id", "update");
+  const { ann, bob, anns, bobs } = await clubs(
+    defineTable("notes", { columns: { club_id: ref("clubs"), by_id: author(), kind: oneOf(["comment", "notice"]) }, read: "anyone", create: [when({ kind: "comment" }, "member"), host], update: "author", delete: "author", api: "/api/notes" }),
+    defineTable("news", { columns: { club_id: ref("clubs", { optional: true }), by_id: author(), title: text() }, read: "anyone", create: ["staff", host], update: "author", delete: "author", api: "/api/news" }),
+    defineTable("friends", { columns: { owner_id: author(), friend: person({ username: true }) }, read: "author", create: "member", update: "nobody", delete: "author", openJoin: "you list your own friends", api: "/api/friends" }),
+    defineTable("msgs", { columns: { by_id: author(), to: person({ username: true }), body: text() }, read: ["author", personIn("to")], create: among("friends", { person: "friend", match: { owner_id: "to" } }), update: "author", delete: "author", api: "/api/msgs" }),
+  );
+  const notice = await bob.ok("POST", "/api/notes", { club_id: bobs, kind: "notice" });
+  assert.equal(await bob.status("PATCH", "/api/notes/" + notice.id, { club_id: anns }), 403);
+  const item = await bob.ok("POST", "/api/news", { club_id: bobs, title: "x" });
+  assert.equal(await bob.status("PATCH", "/api/news/" + item.id, { club_id: null }), 403);
+  await ann.ok("POST", "/api/friends", { friend: "bob" });
+  const msg = await bob.ok("POST", "/api/msgs", { to: "ann", body: "hi" });
+  assert.equal(await bob.status("PATCH", "/api/msgs/" + msg.id, { to: "boss" }), 403);
+  await bob.ok("PATCH", "/api/msgs/" + msg.id, { to: "ann", body: "hello" });
+});
+
+test("small leaks: a hidden status, usernames for guests, clearing someone's verdict, a parent that goes", async () => {
+  const jobs = defineTable("jobs", {
+    columns: { by_id: author(), to: person({ username: true, optional: true }), verdict: oneOf(["draft", "blocked"], { optional: true, write: { draft: "author", blocked: "staff" } }),
+      status: steps("received", { reject: { from: "received", to: "rejected", who: "staff" }, withdraw: { from: "received", to: "withdrawn", who: "author" } }, { read: "staff" }) },
+    read: ["author", "staff"], create: "member", update: ["author", "staff"], delete: "author", api: "/api/jobs",
+  });
+  const { ann, guest, owner } = await people({ tables: [jobs] });
+  const at = "/api/jobs/" + (await ann.ok("POST", "/api/jobs", {})).id;
+  await owner.ok("POST", at + "/reject");
+  const answer = await ann.call("POST", at + "/withdraw");
+  assert.equal(answer.status, 409);
+  assert.doesNotMatch(await answer.text(), /rejected/);
+  assert.equal(await guest.status("POST", "/api/jobs", { to: "ghost" }), 401);
+  assert.equal(await guest.status("POST", "/api/jobs", { to: "boss" }), 401);
+  assert.equal(await guest.status("PATCH", at, { to: "ghost" }), 404);
+  await owner.ok("PATCH", at, { verdict: "blocked" });
+  assert.equal(await ann.status("PATCH", at, { verdict: null }), 403);
+  await owner.ok("PATCH", at, { verdict: null });
+  await ann.ok("PATCH", at, { verdict: null });
+  const secret = defineTable("rooms", { columns: { owner_id: author() }, read: "author", create: "member", update: "author", delete: "author" });
+  const posts = (extra) => defineTable("posts", { columns: { room_id: ref("rooms", { optional: true, ...extra }), owner_id: author() }, ...open });
+  assert.throws(() => app({ tables: [secret, posts({})] }), /whenGone/);
+  app({ tables: [secret, posts({ whenGone: "delete" })] });
+});
+
+test("two unique rules never share one index name", async () => {
+  const seats = (name, unique, columns) => defineTable(name, { columns: { owner_id: author(), ...columns }, ...open, unique, api: "/api/" + name });
+  const { ann } = await people({ tables: [seats("b", [{ columns: ["slot"], where: { a: true } }, { columns: ["slot"], where: { c: true } }], { slot: text(), a: flag(), c: flag() })] });
+  for (const kind of ["a", "c"]) {
+    await ann.ok("POST", "/api/b", { slot: "1", [kind]: true });
+    assert.equal(await ann.status("POST", "/api/b", { slot: "1", [kind]: true }), 409);
+  }
+  assert.throws(() => app({ tables: [seats("seat", [["map_row", "n"]], { map_row: text(), n: text() }), seats("seat_map", [["row", "n"]], { row: text(), n: text() })] }), /same name/);
+});

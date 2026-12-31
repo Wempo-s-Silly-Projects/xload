@@ -167,7 +167,9 @@ export function ref(table, options = {}) {
   if (options.standsAlone !== undefined && (typeof options.standsAlone !== "string" || options.standsAlone.length < 5)) {
     throw new TypeError(`ref("${table}"): standsAlone is the reason, like standsAlone: "an order stays after the product goes"`);
   }
-  return column("ref", "TEXT", options, { table, standsAlone: options.standsAlone ?? false, parse: parseId, toDb: (value) => parseId(value, table) }, ["standsAlone"]);
+  const { whenGone = null } = options;
+  if (whenGone !== null && (options.optional !== true || !["empty", "delete"].includes(whenGone))) throw new TypeError(`ref("${table}"): whenGone is "empty" or "delete", for an optional ref`);
+  return column("ref", "TEXT", options, { table, whenGone, standsAlone: options.standsAlone ?? false, parse: parseId, toDb: (value) => parseId(value, table) }, ["standsAlone", "whenGone"]);
 }
 
 // person(): some other person's id. author(): whoever made the row; Xload
@@ -346,6 +348,14 @@ export function checkTables(list) {
     if (table.tally) checkRuleColumns(table.tally.who, table, tables, `table ${table.name}, tally`);
     for (const [name, item] of Object.entries(table.columns)) {
       if (item.type === "ref" && !tables.has(item.table)) throw new TypeError(`table ${table.name}: ${name} points at unknown table "${item.table}"`);
+      // Emptying the ref when its parent goes would show everybody what the parent kept hidden.
+      if (item.type === "ref" && item.optional && !item.standsAlone && item.whenGone === null) {
+        const { rules, refs } = tables.get(item.table);
+        if (rules.read.word !== "anyone" || refs.length > 0) {
+          throw new TypeError(`table ${table.name}: not everyone may read ${item.table}, and ${name} hides these rows along with it. What happens to them when that row is deleted? `
+            + 'Say whenGone: "delete" (they go too) or whenGone: "empty" (they stay, no longer hidden by it).');
+        }
+      }
       if (item.virtual) checkCount(table, name, item, tables);
       for (const [value, rule] of Object.entries(item.writeFor ?? {})) checkRuleColumns(rule, table, tables, `table ${table.name}, column ${name} write ${value}`);
       for (const [step, move] of Object.entries(item.moves ?? {})) {
@@ -359,6 +369,13 @@ export function checkTables(list) {
     if (typeof room?.places !== "string") continue;
     const target = tables.get(columns[room.in].table);
     if (target.columns[room.places]?.type !== "integer") throw new TypeError(`table ${name}: room.places needs an integer() column "${room.places}" in ${target.name}`);
+  }
+  const indexes = new Map();
+  for (const table of tables.values()) {
+    for (const { name, sql } of indexList(table)) {
+      if (indexes.has(name) && indexes.get(name) !== sql) throw new TypeError(`table ${table.name}: its index ${name} has the same name as another one. Rename a column or the table.`);
+      indexes.set(name, sql);
+    }
   }
   const visit = (table, trail) => {
     if (trail.includes(table.name)) {
@@ -390,7 +407,7 @@ export function columnSql(name, item) {
   if (name === "id") return "id TEXT PRIMARY KEY";
   if (!item.optional) parts.push("NOT NULL");
   if (item.hasDefault) parts.push("DEFAULT " + sqlDefault(item));
-  if (item.type === "ref") parts.push(`REFERENCES ${item.table}(id) ON DELETE ${item.optional ? "SET NULL" : "CASCADE"}`);
+  if (item.type === "ref") parts.push(`REFERENCES ${item.table}(id) ON DELETE ${item.optional && item.whenGone !== "delete" ? "SET NULL" : "CASCADE"}`);
   return parts.join(" ");
 }
 
@@ -409,16 +426,20 @@ CREATE TRIGGER IF NOT EXISTS ${table.name}_${name}_swap AFTER UPDATE OF ${sqlNam
 END;
 `;
 
-function indexSql(table, only = null) {
+function indexList(table, only = null) {
   const wanted = [
     ...Object.entries(table.columns).filter(([, item]) => item.unique).map(([name]) => [true, [name]]),
     ...table.unique.map(({ columns, where }) => [true, columns, where]),
     ...Object.entries(table.columns).filter(([, item]) => ["ref", "person", "author"].includes(item.type)).map(([name]) => [false, [name]]),
     ...table.index.map((set) => [false, set]),
   ].filter(([, set]) => only === null || set.some((name) => only.includes(name)));
-  const lines = wanted.map(([unique, set, where = {}]) => `CREATE ${unique ? "UNIQUE " : ""}INDEX IF NOT EXISTS ${table.name}_${set.join("_")}${unique ? "_one" : ""} ON ${table.name} (${set.map(sqlName).join(", ")})${Object.keys(where).length > 0 ? " WHERE " + Object.entries(where).map(([name, value]) => `${sqlName(name)} IS ${literal(table.columns[name].toDb(value))}`).join(" AND ") : ""};\n`);
-  return [...new Set(lines)].join("");
+  return wanted.map(([unique, set, where = {}]) => {
+    const some = Object.entries(where).map(([name, value]) => `_${name}_${[...String(value)].map((letter) => (/[A-Za-z0-9]/.test(letter) ? letter : letter.codePointAt(0).toString(16) + "x")).join("")}`).join("");
+    const name = `${table.name}_${set.join("_")}${some}${unique ? "_one" : ""}`;
+    return { name, sql: `CREATE ${unique ? "UNIQUE " : ""}INDEX IF NOT EXISTS ${name} ON ${table.name} (${set.map(sqlName).join(", ")})${Object.keys(where).length > 0 ? " WHERE " + Object.entries(where).map(([name, value]) => `${sqlName(name)} IS ${literal(table.columns[name].toDb(value))}`).join(" AND ") : ""};\n` };
+  });
 }
+const indexSql = (table, only = null) => [...new Set(indexList(table, only).map(({ sql }) => sql))].join("");
 
 export function tableSql(table) {
   return (table.files.length > 0 ? FILES_SQL : "")
@@ -537,7 +558,7 @@ export function tableAccess({ db, viewer = null, tables, people = null, readOnly
           const value = one(raw.value);
           if (value === null && raw.sql !== "IS NOT") throw bad(name, "needs a value");
           // Never let NOT answer for a value the viewer can't see.
-          parts.push(andSql([rowSees(compile, name), `${sql} ${raw.sql} ${value === null ? "NULL" : bound(value)}`]));
+          parts.push(andSql([rowSees(compile, name), `${sql} ${raw.sql} ${value === null ? "NULL" : item.username ? `COALESCE(${bound(value)}, '')` : bound(value)}`]));
         } else {
           const value = one(raw);
           parts.push(value === null ? andSql([rowSees(compile, name), `${sql} IS NULL`]) : `${sql} = ${bound(value)}`);
@@ -703,6 +724,10 @@ export function tableAccess({ db, viewer = null, tables, people = null, readOnly
           if (rule === FALSE) throw new HttpError(viewer ? 403 : 401, `You can't set ${name}.`, { code: "forbidden_field" });
           parts.push(rule);
         }
+        // Emptying it is up to whoever may set what's there now.
+        if (value === null && item.writeFor && !bypass) {
+          parts.push(orSql([`${stored(name)} IS NULL`, ...Object.entries(item.writeFor).map(([now, rule]) => andSql([compile.equals(stored(name), item, now), compile.rule(rule, table, column, "update")]))]));
+        }
         if (value === null) continue;
         if (item.type === "ref" && !bypass) parts.push(compile.parent(table, name, (inner) => (inner === name ? compile.binder.add(value) : column(inner)), "read"));
         if (item.type === "person" && people) parts.push(`EXISTS (SELECT 1 FROM ${people.table} WHERE ${people.id} = ${compile.binder.add(value)})`);
@@ -745,8 +770,22 @@ export function tableAccess({ db, viewer = null, tables, people = null, readOnly
       `INSERT INTO xload_files (id, type, bytes) SELECT ?1, ?2, ?3 WHERE EXISTS (SELECT 1 FROM ${table.name} WHERE id = ?4 AND ${sqlName(item.name)} = ?1)`,
     ).bind(item.id, item.type, item.bytes, id));
 
+    // What a move takes along: values this person couldn't have set over there.
+    function carriedSql(compile, after) {
+      return Object.entries(table.columns).flatMap(([name, item]) => {
+        const judge = (rule) => compile.rule(rule, table, after, "update");
+        const is = (value) => compile.equals(after(name), item, value);
+        const fresh = [`${after(name)} IS NULL`, ...(item.hasDefault ? [is(item.parse(item.default, name))] : [])];
+        if (item.write) return [orSql([...fresh, judge(item.write)])];
+        const ways = item.moves ? Object.values(item.moves).map(({ to, who }) => [to, who]) : Object.entries(item.writeFor ?? {});
+        return ways.length > 0 ? [orSql([...fresh, ...ways.map(([value, rule]) => andSql([is(value), judge(rule)]))])] : [];
+      });
+    }
+
     async function create(input) {
       mayWrite();
+      // Before anything is looked up: a guest who can't do this learns nothing else.
+      if (!viewer && !bypass && compiler().rule(table.rules.create, table, () => "NULL", "create") === FALSE) throw refuse();
       const { values, files } = await clean(input, true);
       const id = randomToken(12);
       const row = { id };
@@ -793,14 +832,16 @@ export function tableAccess({ db, viewer = null, tables, people = null, readOnly
 
     async function update(id, input, move = null) {
       mayWrite();
+      if (!viewer && !bypass && compiler().rule(move ? move.who : table.rules.update, table, stored, "update") === FALSE) return explain(id);
       const { values, files } = await clean(input, false);
       if (move) values[move.column] = move.to;
       if (Object.keys(values).length === 0) throw bad(table.name, "send at least one field to change");
       const compile = compiler();
       const after = (name) => (!Object.hasOwn(values, name) ? stored(name) : values[name] === null ? "NULL" : compile.binder.add(values[name]));
-      // Pointing a row somewhere else is making one there, so the create rule
-      // has a say as well (unless it already pointed there).
-      const goes = Object.keys(values).filter((name) => table.columns[name].type === "ref" && values[name] !== null);
+      // Pointing a row at something or someone else is making one there, so the
+      // create rule has a say as well (unless it already pointed there).
+      const goes = Object.keys(values).filter((name) => ["ref", "person"].includes(table.columns[name].type));
+      const toElsewhere = goes.some((name) => table.columns[name].type === "ref");
       const moved = Object.keys(values).some((name) => ["ref", "person"].includes(table.columns[name].type));
       const rule = andSql([
         `t.id = ${compile.binder.add(parseId(id, "id"))}`,
@@ -808,7 +849,9 @@ export function tableAccess({ db, viewer = null, tables, people = null, readOnly
         ...writeRules(compile, values, stored),
         // The row has to be theirs to change after the move as well.
         moved && !bypass && !move ? compile.rule(table.rules.update, table, after, "update", true) : "1",
-        goes.length > 0 && !bypass ? orSql([andSql(goes.map((name) => `${stored(name)} IS ${after(name)}`)), compile.rule(table.rules.create, table, after, "create", true)]) : "1",
+        goes.length > 0 && !bypass ? orSql([andSql(goes.map((name) => `${stored(name)} IS ${after(name)}`)), andSql([
+          compile.rule(table.rules.create, table, after, "create"), ...(toElsewhere ? carriedSql(compile, after) : []),
+        ])]) : "1",
       ]);
       const sets = Object.keys(values).map((name) => `${sqlName(name)} = ${after(name)}`);
       for (const [name, item] of Object.entries(table.columns)) if (item.type === "updated") sets.push(`${sqlName(name)} = ${compile.binder.add(nowSeconds())}`);
@@ -822,8 +865,8 @@ export function tableAccess({ db, viewer = null, tables, people = null, readOnly
       ]);
       if (done) return;
       if (move) {
-        const [now] = await query(compile, `SELECT ${stored(move.column)} AS now FROM ${table.name} t WHERE ${rule}`);
-        if (now && !move.from.includes(now.now)) throw new HttpError(409, `That's "${now.now}" already, so this can't be done.`, { code: "wrong_step" });
+        const [now] = await query(compile, `SELECT ${stored(move.column)} AS now, ${seen(compile, move.column)} AS known FROM ${table.name} t WHERE ${rule}`);
+        if (now && !move.from.includes(now.now)) throw new HttpError(409, now.known === null ? "That can't be done any more." : `That's "${now.known}" now, so this can't be done.`, { code: "wrong_step" });
       }
       if (room !== "1" && (await query(compile, `SELECT 1 FROM ${table.name} t WHERE ${rule}`)).length > 0) throw full();
       await explain(id);

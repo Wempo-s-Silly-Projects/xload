@@ -11,7 +11,8 @@ apps. A whole example is in
 2. For every kind of thing in the request, write a table and answer four
    questions: who may **read** a row, **create** one, **update** it, **delete** it?
 3. Write pages (and routes, only where the built-in API doesn't fit).
-4. `xload sync` writes the migrations. `xload check` prints who may do what:
+4. `xload sync` writes the migrations. Changed a table before anyone used the
+   app? Delete its file in `migrations/` and sync again. `xload check` prints who may do what:
    read it next to the request.
 
 The app doesn't start while a table, page or route hasn't said who it's for.
@@ -93,11 +94,13 @@ To hide the number from some people: `countOf("claims", "giftId", {}, { read: am
 - A row is never more visible than the row its `ref()` points at, and nobody
   can attach something to a row they can't see. If a child really should
   outlive its parent's visibility, say so: `ref("shops", { standsAlone: "receipts stay after the shop closes" })`.
-- Deleting a row deletes the rows under it (an `optional` ref is emptied instead).
+- Deleting a row deletes the rows under it. An `optional` ref is emptied instead,
+  or say `whenGone: "delete"`; you have to choose when the parent isn't public.
 - `update` and `delete` also need `read`. Only taking back your own row works
   without it, when the delete rule has `"author"`.
-- Moving a row (`list_id` changed) needs the `create` rule over there too, and
-  after it the row must still be yours to update.
+- Changing a `ref()` or `person()` needs the `create` rule for the new place or
+  person too, and after it the row must still be yours to update. An approval
+  or a pin only somebody else may give doesn't move along to another parent (403).
 
 **A status** (asked, lent, back; draft, open; waiting, approved) is `steps()`:
 where it starts, and every way it can move.
@@ -204,7 +207,7 @@ await rows.remove(id);
 `total=0` leaves out the total and saves a count.
 
 **One list inside another:** `api: ["/api/posts", "/api/clubs/:club_id/posts"]`
-adds `GET` and `POST` for one club's posts (`club_id` is the `ref()` column
+adds `GET` (the list) and `POST` for one club's posts, nothing else (`club_id` is the `ref()` column
 here), with the same search, sorting and total.
 
 Use this API whenever it fits, and write routes only for actions (lend, accept,
