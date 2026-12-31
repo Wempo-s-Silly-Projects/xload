@@ -5,7 +5,8 @@
 // Project Xload is free software: you can redistribute it and/or modify it
 // under the terms of the GNU Affero General Public License as published by
 // the Free Software Foundation, either version 3 of the License, or
-// (at your option) any later version.
+// (at your option) any later version. Apps made with Xload may have any
+// license: see LICENSE-APPS.md.
 //
 // This program is distributed in the hope that it will be useful, but
 // WITHOUT ANY WARRANTY; without even the implied warranty of
@@ -68,10 +69,23 @@ function packageJson(name) {
     name,
     private: true,
     type: "module",
-    license: "AGPL-3.0-or-later",
     scripts: { dev: "xload dev", build: "xload build", sync: "xload sync", deploy: "xload sync && wrangler deploy" },
     dependencies: { xload: xloadDependency() },
   }, null, 2) + "\n";
+}
+
+// A template's code is the new owner's to license, so our notice comes off
+// (LICENSE-APPS.md, point 4). Xload's own browser files in _xload keep it.
+const NOTICE = /^(?:\/\/ Copyright[^\n]*\n(?:\/\/[^\n]*\n)*?\/\/ SPDX-FileCopyrightText[^\n]*\n|\/\*\n \* Copyright(?:(?!\*\/)[^])*?SPDX-FileCopyrightText(?:(?!\*\/)[^])*\*\/\n)\n?/;
+export const withoutNotice = (text) => text.replace(NOTICE, "");
+
+async function dropNotices(dir) {
+  for (const entry of await readdir(dir, { withFileTypes: true })) {
+    const path = join(dir, entry.name);
+    if (entry.isDirectory()) {
+      if (entry.name !== "_xload") await dropNotices(path);
+    } else if (/\.(mjs|js|css)$/.test(entry.name)) await writeFile(path, withoutNotice(await readFile(path, "utf8")));
+  }
 }
 
 export async function create(target, { template = null } = {}) {
@@ -84,9 +98,11 @@ export async function create(target, { template = null } = {}) {
       throw new Error(`No template "${template}". Templates: ${(await listTemplates()).join(", ") || "none"}`);
     }
     await cp(source, dir, { recursive: true, filter: (path) => !SKIP.has(basename(path)) });
+    await dropNotices(dir);
     const pkgFile = join(dir, "package.json");
     const pkg = JSON.parse(await readFile(pkgFile, "utf8"));
     pkg.name = name;
+    delete pkg.license; // theirs to pick (LICENSE-APPS.md)
     pkg.dependencies = { ...pkg.dependencies, xload: xloadDependency() };
     await writeFile(pkgFile, JSON.stringify(pkg, null, 2) + "\n");
   } else {

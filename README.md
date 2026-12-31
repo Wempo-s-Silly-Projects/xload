@@ -95,5 +95,7 @@ pnpm check     # license headers + the whole node:test suite
 
 ## License
 
-AGPL-3.0-or-later. See [LICENSE.txt](LICENSE.txt). Every source file carries
-the notice; `pnpm headers` adds it to new files.
+Xload itself is AGPL-3.0-or-later, see [LICENSE.txt](LICENSE.txt). **Apps you
+make with it can have any license you like**, see
+[LICENSE-APPS.md](LICENSE-APPS.md). Every source file of Xload carries the
+notice; `pnpm headers` adds it to new files.

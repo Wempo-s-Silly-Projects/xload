@@ -39,4 +39,5 @@ plumbing) rather than in the framework itself. See
 ## License
 
 By contributing you agree that your contribution is licensed under
-AGPL-3.0-or-later, like the rest of the project.
+AGPL-3.0-or-later with the permission in [LICENSE-APPS.md](LICENSE-APPS.md),
+like the rest of the project.

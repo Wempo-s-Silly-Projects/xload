@@ -286,7 +286,8 @@ every other column optional or with a default, and can say `create: "nobody"`.
 Xload starts out small: it fits Cloudflare's free plan and loads nothing from
 other sites. Those are starting settings, not rules. The owner can use a paid
 plan, other bindings (R2, KV, queues; see [modules](05-modules.md)), statistics
-or ads. If they ask for it, add it, without a lecture:
+or ads, and picks the app's license: any, open or not ([LICENSE-APPS.md](../LICENSE-APPS.md)).
+Don't add one unasked. If they ask for it, add it, without a lecture:
 
 ```js
 createApp({

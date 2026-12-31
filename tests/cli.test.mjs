@@ -5,7 +5,8 @@
 // Project Xload is free software: you can redistribute it and/or modify it
 // under the terms of the GNU Affero General Public License as published by
 // the Free Software Foundation, either version 3 of the License, or
-// (at your option) any later version.
+// (at your option) any later version. Apps made with Xload may have any
+// license: see LICENSE-APPS.md.
 //
 // This program is distributed in the hope that it will be useful, but
 // WITHOUT ANY WARRANTY; without even the implied warranty of
@@ -98,6 +99,13 @@ test("xload new: empty app and from a template, refuses non-empty dirs and unkno
   assert.ok(existsSync(join(blog, "plugins", "posts.mjs")));
   assert.ok(!existsSync(join(blog, "node_modules")));
   assert.match(JSON.parse(await readFile(join(blog, "package.json"), "utf8")).dependencies.xload, /^link:/);
+  // Whoever made the app picks its license: ours isn't left behind in it.
+  for (const made of [empty, blog]) assert.equal("license" in JSON.parse(await readFile(join(made, "package.json"), "utf8")), false);
+  for (const file of ["app.mjs", "public/styles.css", "plugins/posts.mjs", "public/write.js"]) {
+    const text = await readFile(join(blog, file), "utf8");
+    assert.doesNotMatch(text, /SPDX|Affero|Copyright/, file);
+    assert.ok(text.length > 100 && !text.startsWith("\n"), file);
+  }
   await assert.rejects(create(blog), /isn't empty/);
   await assert.rejects(create(join(dir, "x"), { template: "../escape" }), /No template/);
 });
