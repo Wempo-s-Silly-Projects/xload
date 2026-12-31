@@ -247,6 +247,11 @@ test("raw SQL is closed unless the route says why, and a GET can't write", async
   assert.deepEqual(await ann.ok("GET", "/api/raw-ok"), { n: 1 });
 });
 
+test("a service binding answers to any method name on Workers; it isn't taken for a database", async () => {
+  const env = { ...makeEnv(), ASSETS: new Proxy({}, { get: (_, name) => (name === "fetch" ? async () => new Response("body{}") : name === "then" ? undefined : () => {}) }) };
+  assert.equal(await (await client(startApp(app({}), env), env).call("GET", "/styles.css")).text(), "body{}");
+});
+
 test("who on routes and pages: guests 401 or sent to sign in, wrong role 403, staff and owner pass", async () => {
   const { ann, bob, guest, owner } = await people({
     pages: [definePage({ path: "/desk", who: "staff", render: () => html`desk` })],
