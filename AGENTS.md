@@ -7,8 +7,8 @@ coding agents working in this repo.
 
 | Path | What's there |
 |---|---|
-| `packages/experience/src/` | Project Experience, the server core: `http`, `html`, `router`, `db`, `session`, `passwords`, `crypto`, `cookies`, `markdown`, `content`, `extensions`. |
-| `packages/frontload/src/` | Project Frontload, the browser side: `api`, `dom`, `router`, `islands`, `i18n`, `pattern`. Runs unbundled in browsers; no Node APIs. |
+| `packages/experience/src/` | Project Experience, the server core: `http`, `html`, `rules`, `tables`, `files`, `router`, `db`, `session`, `passwords`, `crypto`, `cookies`, `markdown`, `content`, `extensions`. |
+| `packages/frontload/src/` | Project Frontload, the browser side: `api`, `dom`, `forms`, `router`, `islands`, `i18n`, `pattern`. Runs unbundled in browsers; no Node APIs. |
 | `packages/xload/src/` | The glue: `app.mjs` (createApp), `page.mjs`, `layout.mjs`, `modules.mjs`, `plugins/`, and the CLI in `cli/` (`bin/xload.mjs`). |
 | `templates/` | Starter apps people copy with `xload new --template`. Each one is a full example. |
 | `guides/` | The docs. Update them in the same change as any behaviour they describe. |
@@ -30,6 +30,10 @@ coding agents working in this repo.
   AGPL-compatible.
 - **Secrets** never go in files you commit. `.dev.vars`, `.env` and `.env.*`
   are git-ignored. Templates ship only `.dev.vars.example` with placeholders.
+- **Nothing is open by default.** Every table, route and page says who it's for
+  or `createApp()` throws. Rules live in `rules.mjs` (rule to SQL) and
+  `tables.mjs`; a hole found in an app becomes a test in
+  `tests/rules.test.mjs` first, then a fix there.
 - **Security defaults stay on:** CSP without `'unsafe-inline'`, same-site
   `api()`, CSRF on writes, bound SQL parameters, rate limits that fail
   closed. Don't weaken one to make a test pass.

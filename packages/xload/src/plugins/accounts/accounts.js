@@ -5,7 +5,8 @@
 // Project Xload is free software: you can redistribute it and/or modify it
 // under the terms of the GNU Affero General Public License as published by
 // the Free Software Foundation, either version 3 of the License, or
-// (at your option) any later version.
+// (at your option) any later version. Apps made with Xload may have any
+// license: see LICENSE-APPS.md.
 //
 // This program is distributed in the hope that it will be useful, but
 // WITHOUT ANY WARRANTY; without even the implied warranty of
@@ -22,7 +23,7 @@
 // forms as JSON through Frontload's api() and wires the sign-out button.
 import { api } from "frontload";
 
-const ENDPOINTS = { signin: "/api/accounts/signin", setup: "/api/accounts/setup" };
+const ENDPOINTS = { signin: "/api/accounts/signin", setup: "/api/accounts/setup", signup: "/api/accounts/signup" };
 
 function showError(form, message) {
   const box = form.querySelector(".xload-form-error");

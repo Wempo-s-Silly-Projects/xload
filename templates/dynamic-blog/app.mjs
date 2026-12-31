@@ -5,7 +5,8 @@
 // Project Xload is free software: you can redistribute it and/or modify it
 // under the terms of the GNU Affero General Public License as published by
 // the Free Software Foundation, either version 3 of the License, or
-// (at your option) any later version.
+// (at your option) any later version. Apps made with Xload may have any
+// license: see LICENSE-APPS.md.
 //
 // This program is distributed in the hope that it will be useful, but
 // WITHOUT ANY WARRANTY; without even the implied warranty of
@@ -30,6 +31,7 @@ import en from "./locales/en.json" with { type: "json" };
 
 const about = definePage({
   path: "/about",
+  who: "anyone",
   title: (ctx) => ctx.t("about.title"),
   render: (ctx) => html`<h1>${ctx.t("about.title")}</h1><p>${ctx.t("about.body")}</p>`,
 });

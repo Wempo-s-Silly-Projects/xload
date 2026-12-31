@@ -5,7 +5,8 @@
 // Project Xload is free software: you can redistribute it and/or modify it
 // under the terms of the GNU Affero General Public License as published by
 // the Free Software Foundation, either version 3 of the License, or
-// (at your option) any later version.
+// (at your option) any later version. Apps made with Xload may have any
+// license: see LICENSE-APPS.md.
 //
 // This program is distributed in the hope that it will be useful, but
 // WITHOUT ANY WARRANTY; without even the implied warranty of
@@ -29,6 +30,7 @@ import { DatabaseSync } from "node:sqlite";
 function normalize(value) {
   if (value === undefined) throw new TypeError("D1_TYPE_ERROR: Type 'undefined' not supported");
   if (typeof value === "boolean") return value ? 1 : 0;
+  if (value instanceof ArrayBuffer) return new Uint8Array(value);
   return value;
 }
 

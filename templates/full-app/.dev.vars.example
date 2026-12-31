@@ -1,0 +1,6 @@
+# Copy to .dev.vars for `xload dev` (never commit .dev.vars).
+# For production use `wrangler secret put NAME` and paste the value on stdin.
+# Each value must be 32+ random characters, e.g. from:
+#   node -e "console.log(require('crypto').randomBytes(32).toString('hex'))"
+PASSWORD_PEPPER=replace-me-with-32-plus-random-characters
+SETUP_SECRET=replace-me-with-32-plus-random-characters

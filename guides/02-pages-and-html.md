@@ -75,6 +75,6 @@ plugins' hooks.
 
 `ctx.request`, `ctx.url`, `ctx.env`, `ctx.params`, `ctx.data` (from `load`),
 `ctx.state` (a per-request scratch object), `ctx.app`, `ctx.waitUntil`, and
-whatever your modules add (`ctx.db`, `ctx.session`, `ctx.t`, ...).
+`ctx.viewer`, `ctx.table()`, and whatever your modules add (`ctx.session`, `ctx.t`, ...).
 
 Next: [API routes](03-api-routes.md).

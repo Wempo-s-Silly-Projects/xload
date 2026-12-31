@@ -5,8 +5,8 @@ import { HttpError, createApp, json, readJson, requiredText } from "xload";
 
 export default createApp({
   routes(router) {
-    router.get("/api/hello/:name", (ctx) => json({ hello: ctx.params.name }));
-    router.post("/api/notes", async (ctx) => {
+    router.get("/api/hello/:name", { who: "anyone" }, (ctx) => json({ hello: ctx.params.name }));
+    router.post("/api/notes", { who: "member" }, async (ctx) => {
       const body = await readJson(ctx.request);          // size-capped, JSON only, no __proto__
       const text = requiredText(body.text, "text", 500); // trimmed, 1..500 chars, or a 400
       if (text === "nope") throw new HttpError(422, "Not that one.", { code: "nope" });
@@ -18,6 +18,17 @@ export default createApp({
 
 The router has `get`, `post`, `put`, `patch`, `delete` (also `del`),
 `options` and `all`. A handler gets `ctx` and returns a `Response`.
+
+## Who may use it
+
+Every route says `who`: `"anyone"`, `"member"`, `"staff"` or `"owner"`. An
+app with a route that doesn't say so refuses to start, and lists every one
+that's missing. Guests get 401, the wrong role gets 403, before your handler
+runs. Rules about single rows ("only the author") live on the
+[table](12-build-from-a-sentence.md#tables).
+
+The other things a route can say: `limit: "scope"` (another rate limit than
+`write`; `limit: false` for none) and `bypassRules: "why"` (raw SQL).
 
 ## Errors
 
@@ -33,7 +44,9 @@ can show it in the reader's language.
 
 ## Rate limits
 
-Use the `rateLimits` module with Workers rate-limit bindings:
+Every route that changes things (POST, PUT, PATCH, DELETE) uses the `write`
+limit by itself, per person, or per address for guests. Set up the
+`rateLimits` module with Workers rate-limit bindings:
 
 ```toml
 # wrangler.toml
@@ -47,8 +60,8 @@ namespace_id = "1002"
 
 ```js
 rateLimits({ bindings: { write: "WRITE_LIMITER" } })
-// in a handler:
-await ctx.rateLimit("write", user.id);   // 429 when over; 503 if the binding is missing
+// a second one in a handler, if you need it:
+await ctx.rateLimit("write", ctx.viewer.id);   // 429 when over; 503 if the binding is missing
 ```
 
 A missing binding fails closed (503) on purpose: a typo shouldn't quietly

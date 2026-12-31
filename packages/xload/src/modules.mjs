@@ -5,7 +5,8 @@
 // Project Xload is free software: you can redistribute it and/or modify it
 // under the terms of the GNU Affero General Public License as published by
 // the Free Software Foundation, either version 3 of the License, or
-// (at your option) any later version.
+// (at your option) any later version. Apps made with Xload may have any
+// license: see LICENSE-APPS.md.
 //
 // This program is distributed in the hope that it will be useful, but
 // WITHOUT ANY WARRANTY; without even the implied warranty of
@@ -99,6 +100,7 @@ export function rateLimits({ bindings = {} } = {}) {
   return defineModule({
     id: "rate-limits",
     description: "Workers rate limiting as ctx.rateLimit(scope, actor)",
+    limits: Object.keys(bindings),
     services: {
       rateLimit: (ctx) => (scope, actor = "") => rateLimit(ctx.request, ctx.env[bindings[scope]], scope, actor),
     },

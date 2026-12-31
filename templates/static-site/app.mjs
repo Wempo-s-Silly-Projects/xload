@@ -5,7 +5,8 @@
 // Project Xload is free software: you can redistribute it and/or modify it
 // under the terms of the GNU Affero General Public License as published by
 // the Free Software Foundation, either version 3 of the License, or
-// (at your option) any later version.
+// (at your option) any later version. Apps made with Xload may have any
+// license: see LICENSE-APPS.md.
 //
 // This program is distributed in the hope that it will be useful, but
 // WITHOUT ANY WARRANTY; without even the implied warranty of
@@ -33,6 +34,7 @@ ${docs().map((doc) => html`<li><a href="/docs/${doc.slug}" class="${doc.slug ===
 
 const home = definePage({
   path: "/",
+  who: "anyone",
   render: () => html`<section class="hero">
 <h1>Build something small and fast</h1>
 <p>This page is plain HTML. The counter below is an island: its JavaScript only loads when you scroll to it.</p>
@@ -43,6 +45,7 @@ ${island("counter", { start: 3 }, html`<p class="counter-fallback">Count: 3</p>`
 
 const doc = definePage({
   path: "/docs/:slug",
+  who: "anyone",
   paths: () => docs().map((entry) => ({ slug: entry.slug })),
   load: (ctx) => content.getEntry("docs", ctx.params.slug),
   title: (ctx) => ctx.data.data.title ?? ctx.data.slug,

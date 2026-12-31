@@ -18,10 +18,28 @@ first-party modules and plugins) and ships the `xload` command.
 It grew out of [Wempo's Forum](https://github.com/Wempo-s-Silly-Projects/wempos-forum):
 Xload is the base, and Wempo's Forum is Xload plus a lot of forum pizazz.
 
+## Who may see what
+
+Every table, page and route says who it's for. Leave one out and the app
+doesn't start:
+
+```js
+const notes = defineTable("notes", {
+  columns: { owner_id: author(), title: text({ max: 120, search: true }) },
+  read: "author", create: "member", update: "author", delete: "author",
+  api: "/api/notes",
+});
+```
+
+That's a private notes app with a JSON API. Lists, searches, counts, sorting
+and files all follow the rules, because Xload puts them in every query.
+`xload check` prints the whole "who may do what" on one page. See
+[from one sentence to a safe app](guides/12-build-from-a-sentence.md).
+
 ## Modules and plugins
 
 - **Modules extend the core.** They run on every request (middleware) and
-  hand out services on `ctx` (`ctx.db`, `ctx.signIn`, `ctx.t`,
+  hand out services on `ctx` (`ctx.signIn`, `ctx.t`,
   `ctx.rateLimit`). A module can only depend on other modules.
 - **Plugins extend the extras.** They add pages, API routes, layout hooks,
   browser scripts, translations, CSP sources and migrations. A plugin
@@ -54,6 +72,7 @@ one `wrangler.toml`, nothing else.
 | `static-blog` | static | Markdown posts in `content/posts/`, prerendered to `dist/`, drafts skipped. |
 | `static-site` | static | A docs-style site with a sidebar and an interactive island. |
 | `dynamic-blog` | full stack | Posts in D1, owner setup + sign in, writing from the browser, rate limits. |
+| `full-app` | full stack | A book club: sign-up, staff, covers, reviews, private notes. The one to start from for an app with members. |
 
 ## Guides
 
@@ -76,5 +95,7 @@ pnpm check     # license headers + the whole node:test suite
 
 ## License
 
-AGPL-3.0-or-later. See [LICENSE.txt](LICENSE.txt). Every source file carries
-the notice; `pnpm headers` adds it to new files.
+Xload itself is AGPL-3.0-or-later, see [LICENSE.txt](LICENSE.txt). **Apps you
+make with it can have any license you like**, see
+[LICENSE-APPS.md](LICENSE-APPS.md). Every source file of Xload carries the
+notice; `pnpm headers` adds it to new files.

@@ -5,7 +5,8 @@
 // Project Xload is free software: you can redistribute it and/or modify it
 // under the terms of the GNU Affero General Public License as published by
 // the Free Software Foundation, either version 3 of the License, or
-// (at your option) any later version.
+// (at your option) any later version. Apps made with Xload may have any
+// license: see LICENSE-APPS.md.
 //
 // This program is distributed in the hope that it will be useful, but
 // WITHOUT ANY WARRANTY; without even the implied warranty of
@@ -22,6 +23,7 @@
 //
 //   export const post = definePage({
 //     path: "/posts/:slug",
+//     who: "anyone",                      // or "member", "staff", "owner"
 //     title: (ctx) => ctx.data.data.title,
 //     load: (ctx) => content.getEntry("posts", ctx.params.slug),   // -> ctx.data
 //     render: (ctx) => html`<article>${content.render(ctx.data)}</article>`,
@@ -33,8 +35,9 @@
 // accident. load() returning null means "not found" (the 404 page).
 // prerender: true writes the page to dist/ on `xload build`. Pages with
 // params need paths() to list them. Default: true when the page has no
-// params or has paths(); full-stack pages set prerender: false.
-import { HttpError, isSafeHtml } from "@xload/experience";
+// params or has paths(); full-stack pages set prerender: false. A page that
+// isn't for everyone is never prerendered.
+import { HttpError, checkWho, isSafeHtml } from "@xload/experience";
 import { compilePattern } from "@xload/frontload/pattern";
 
 export function definePage(spec) {
@@ -50,13 +53,19 @@ export function definePage(spec) {
   if (spec.layout !== undefined && spec.layout !== false && typeof spec.layout !== "function") {
     throw new TypeError(`page ${spec.path}: layout is false or (ctx, parts) => html\`\``);
   }
-  const prerender = spec.prerender ?? (names.length === 0 || typeof spec.paths === "function");
+  checkWho(spec.who, `page ${spec.path}`);
+  if (spec.prerender === true && spec.who !== "anyone") {
+    throw new TypeError(`page ${spec.path}: a prerendered page is a public file, so it can't be for ${spec.who} only`);
+  }
+  const prerender = spec.prerender ?? (spec.who === "anyone" && (names.length === 0 || typeof spec.paths === "function"));
   if (prerender && names.length > 0 && typeof spec.paths !== "function") {
     throw new TypeError(`page ${spec.path}: a prerendered page with params needs paths()`);
   }
   return Object.freeze({
     kind: "page",
     path: spec.path,
+    who: spec.who,
+    bypassRules: spec.bypassRules,
     title: spec.title ?? "",
     load: spec.load ?? null,
     render: spec.render,

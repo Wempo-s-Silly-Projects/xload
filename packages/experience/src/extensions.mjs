@@ -5,7 +5,8 @@
 // Project Xload is free software: you can redistribute it and/or modify it
 // under the terms of the GNU Affero General Public License as published by
 // the Free Software Foundation, either version 3 of the License, or
-// (at your option) any later version.
+// (at your option) any later version. Apps made with Xload may have any
+// license: see LICENSE-APPS.md.
 //
 // This program is distributed in the hope that it will be useful, but
 // WITHOUT ANY WARRANTY; without even the implied warranty of
@@ -83,6 +84,8 @@ export function defineModule(spec) {
     deps: Object.freeze([...(spec.deps ?? [])]),
     middleware: spec.middleware ?? null,
     services: Object.freeze({ ...services }),
+    // rate-limit scopes this module can enforce (checked at start-up)
+    limits: Object.freeze([...(spec.limits ?? [])]),
   });
 }
 
@@ -94,6 +97,9 @@ export function defineModule(spec) {
 //   client:   { scripts: ["/plugins/x/x.js"], styles: ["/plugins/x/x.css"] }
 //   messages: { en: { "x.key": "..." }, fr: {...} }
 //   csp:      { "img-src": ["https://images.example"] }
+//   tables:   [defineTable(...)]
+//   viewer:   { current: (ctx) => { id, role } | null, table, id, name, signin }
+//             who is signed in; one plugin per app (accounts does this)
 export function definePlugin(spec) {
   const plugin = base("plugin", spec);
   if (spec.routes !== undefined && typeof spec.routes !== "function") throw new TypeError(`plugin ${spec.id}: routes is (router) => void`);
@@ -123,6 +129,8 @@ export function definePlugin(spec) {
     client: Object.freeze({ scripts: Object.freeze([...(client.scripts ?? [])]), styles: Object.freeze([...(client.styles ?? [])]) }),
     messages: Object.freeze({ ...(spec.messages ?? {}) }),
     csp: Object.freeze({ ...(spec.csp ?? {}) }),
+    tables: Object.freeze([...(spec.tables ?? [])]),
+    viewer: spec.viewer ? Object.freeze({ ...spec.viewer }) : null,
   });
 }
 

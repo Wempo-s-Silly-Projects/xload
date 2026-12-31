@@ -5,7 +5,8 @@
 // Project Xload is free software: you can redistribute it and/or modify it
 // under the terms of the GNU Affero General Public License as published by
 // the Free Software Foundation, either version 3 of the License, or
-// (at your option) any later version.
+// (at your option) any later version. Apps made with Xload may have any
+// license: see LICENSE-APPS.md.
 //
 // This program is distributed in the hope that it will be useful, but
 // WITHOUT ANY WARRANTY; without even the implied warranty of
@@ -65,59 +66,96 @@ export function safeUrl(value) {
   return SAFE_SCHEMES.has(scheme[1].toLowerCase() + ":") ? text : "#";
 }
 
-const URL_ATTRIBUTE = /\s(?:href|src|action|formaction|poster|cite|srcset)\s*=\s*["']$/i;
-const UNQUOTED_ATTRIBUTE = /=\s*$/;
+const URL_NAMES = new Set(["href", "src", "action", "formaction", "poster", "cite", "srcset"]);
+const RISKY_FRAGMENT = /(?:^|[\s"'])(?:on\w+|href|src|srcset|srcdoc|action|formaction|poster)\s*=/i;
+const isSpace = (ch) => ch === " " || ch === "\n" || ch === "\t" || ch === "\r" || ch === "\f";
 
-const isSpace = (ch) => /\s/.test(ch);
-const isLetter = (ch) => /[a-z]/i.test(ch);
-
-// True when text[0..end) ends with whitespace + "on" + letters (" onclick").
-function endsWithHandlerName(text, end) {
-  let start = end;
-  while (start > 0 && isLetter(text[start - 1])) start--;
-  return end - start > 2 && text.slice(start, start + 2).toLowerCase() === "on" && start > 0 && isSpace(text[start - 1]);
-}
-
-// True while the template text so far ends inside an on* attribute value
-// (<button onclick="...  or  onclick=...). Same result as the old regex
-// /\son[a-z]+\s*=\s*["']?[^"']*$/i, but a linear scan: that regex
-// backtracked polynomially on long runs of spaces (CodeQL js/polynomial-redos).
-function insideHandlerAttribute(prefix) {
-  const lastQuote = Math.max(prefix.lastIndexOf('"'), prefix.lastIndexOf("'"));
-  // The value opened with the last quote: on*= right before it.
-  if (lastQuote >= 0) {
-    let i = lastQuote;
-    while (i > 0 && isSpace(prefix[i - 1])) i--;
-    if (i > 0 && prefix[i - 1] === "=") {
-      let j = i - 1;
-      while (j > 0 && isSpace(prefix[j - 1])) j--;
-      if (endsWithHandlerName(prefix, j)) return true;
+// Where each ${...} of a template sits: "text", "tag" (between attributes),
+// "attr", "url", or a reason it can't be there. Worked out from the fixed
+// parts in one pass and kept per template, so a page with thousands of values
+// costs no more per value than a page with ten.
+function scan(strings) {
+  const holes = [];
+  let state = "text"; // text, comment, tag, value (quoted), bare (unquoted), rawtext
+  let tag = "";
+  let name = "";
+  let quote = "";
+  let afterEquals = false;
+  let valueStart = false;
+  for (let s = 0; s < strings.length; s++) {
+    const text = strings[s];
+    let i = 0;
+    while (i < text.length) {
+      const ch = text[i];
+      if (state === "text") {
+        const open = text.indexOf("<", i);
+        if (open < 0) break;
+        if (text.startsWith("<!--", open)) {
+          state = "comment";
+          i = open + 4;
+        } else {
+          const found = /^<\/?([a-zA-Z][a-zA-Z0-9-]*)?/.exec(text.slice(open, open + 40));
+          // "a < b" in running text isn't a tag.
+          if (!found[1] && open + found[0].length < text.length && !text.startsWith("<!", open)) {
+            i = open + 1;
+            continue;
+          }
+          state = "tag";
+          tag = text[open + 1] === "/" ? "" : (found[1] ?? "").toLowerCase();
+          name = "";
+          afterEquals = false;
+          i = open + found[0].length;
+        }
+      } else if (state === "comment") {
+        const end = text.indexOf("-->", i);
+        if (end < 0) break;
+        state = "text";
+        i = end + 3;
+      } else if (state === "rawtext") {
+        const end = text.toLowerCase().indexOf("</" + tag, i);
+        if (end < 0) break;
+        state = "tag";
+        i = end + 2 + tag.length;
+        tag = "";
+      } else if (state === "value") {
+        const end = text.indexOf(quote, i);
+        valueStart = false;
+        if (end < 0) break;
+        state = "tag";
+        name = "";
+        i = end + 1;
+      } else if (state === "bare" && !isSpace(ch) && ch !== ">") i++;
+      else {
+        state = "tag";
+        if (ch === ">") {
+          state = tag === "script" || tag === "style" ? "rawtext" : "text";
+          afterEquals = false;
+        } else if (ch === "=") afterEquals = true;
+        else if (afterEquals && (ch === '"' || ch === "'")) {
+          state = "value";
+          quote = ch;
+          afterEquals = false;
+          valueStart = true;
+        } else if (afterEquals && !isSpace(ch)) {
+          state = "bare";
+          afterEquals = false;
+        } else if (!isSpace(ch)) name = i > 0 && !isSpace(text[i - 1]) && text[i - 1] !== '"' && text[i - 1] !== "'" ? name + ch.toLowerCase() : ch.toLowerCase();
+        i++;
+      }
     }
+    if (s === strings.length - 1) break;
+    if (state === "text" || state === "comment") holes.push("text");
+    else if (state === "rawtext") holes.push(`no interpolation inside <${tag}>. Use jsonScript() or a data-* attribute.`);
+    else if ((state === "value" || state === "bare" || afterEquals) && /^on[a-z]+$/.test(name)) holes.push("no interpolation inside on* event handler attributes.");
+    else if (state === "bare" || afterEquals) holes.push('quote attribute values, like attr="${value}".');
+    else if (state === "value" && name === "srcdoc") holes.push("no interpolation inside srcdoc.");
+    else if (state === "value") holes.push(valueStart && URL_NAMES.has(name) ? "url" : "attr");
+    else holes.push("tag");
+    valueStart = false;
   }
-  // An unquoted value: some on*= after the last quote.
-  for (let eq = prefix.indexOf("=", lastQuote + 1); eq >= 0; eq = prefix.indexOf("=", eq + 1)) {
-    let j = eq;
-    while (j > lastQuote + 1 && isSpace(prefix[j - 1])) j--;
-    if (endsWithHandlerName(prefix, j)) return true;
-  }
-  return false;
+  return holes;
 }
-
-// Inside raw text = after a <script ...> / <style ...> opening tag has CLOSED
-// (its ">") and before the matching end tag. Attributes of the opening tag
-// itself (<script src="${x}">) are ordinary attributes.
-function insideRawText(prefix) {
-  const lower = prefix.toLowerCase();
-  for (const tag of ["script", "style"]) {
-    const open = lower.lastIndexOf("<" + tag);
-    if (open < 0 || open < lower.lastIndexOf("</" + tag)) continue;
-    if (lower.indexOf(">", open) >= 0) return tag;
-  }
-  return null;
-}
-
-// True while the template text so far ends inside an open tag (<a href="...).
-const insideTag = (prefix) => prefix.lastIndexOf("<") > prefix.lastIndexOf(">");
+const scanned = new WeakMap();
 
 function render(value) {
   if (value === null || value === undefined || value === false) return "";
@@ -126,17 +164,27 @@ function render(value) {
   return escapeHtml(value);
 }
 
+// Between attributes only a bare word ("checked") or a finished piece of
+// html`` fits; a string with anything else could add attributes of its own.
+function renderInTag(value) {
+  const text = render(value);
+  if (value instanceof SafeHtml || Array.isArray(value) ? RISKY_FRAGMENT.test(text) : text !== "" && !/^(?!on)[a-zA-Z0-9-]+$/i.test(text)) {
+    throw new Error('html``: only a word like checked fits there. Write attributes out, like class="${value}".');
+  }
+  return text;
+}
+
 export function html(strings, ...values) {
+  let holes = scanned.get(strings);
+  if (!holes) scanned.set(strings, (holes = scan(strings)));
   let out = strings[0];
   for (let i = 0; i < values.length; i++) {
+    const hole = holes[i];
     const value = values[i];
-    const rawTag = insideRawText(out);
-    if (rawTag) throw new Error(`html\`\`: no interpolation inside <${rawTag}>. Use jsonScript() or a data-* attribute.`);
-    const inTag = insideTag(out);
-    if (inTag && insideHandlerAttribute(out)) throw new Error("html``: no interpolation inside on* event handler attributes.");
-    if (inTag && UNQUOTED_ATTRIBUTE.test(out)) throw new Error('html``: quote attribute values, like attr="${value}".');
-    if (inTag && URL_ATTRIBUTE.test(out) && !(value instanceof SafeHtml)) out += escapeHtml(safeUrl(value));
-    else out += render(value);
+    if (hole === "text" || hole === "attr") out += render(value);
+    else if (hole === "url") out += value instanceof SafeHtml ? value.text : escapeHtml(safeUrl(value));
+    else if (hole === "tag") out += renderInTag(value);
+    else throw new Error("html``: " + hole);
     out += strings[i + 1];
   }
   return new SafeHtml(out);

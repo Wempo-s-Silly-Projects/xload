@@ -5,7 +5,8 @@
 // Project Xload is free software: you can redistribute it and/or modify it
 // under the terms of the GNU Affero General Public License as published by
 // the Free Software Foundation, either version 3 of the License, or
-// (at your option) any later version.
+// (at your option) any later version. Apps made with Xload may have any
+// license: see LICENSE-APPS.md.
 //
 // This program is distributed in the hope that it will be useful, but
 // WITHOUT ANY WARRANTY; without even the implied warranty of
@@ -30,6 +31,7 @@ const date = (value) => (value ? html`<time datetime="${value}">${value}</time>`
 
 const home = definePage({
   path: "/",
+  who: "anyone",
   render: () => html`<h1>Latest posts</h1>
 <ul class="post-list">
 ${posts().map((post) => html`<li><a href="/posts/${post.slug}">${post.data.title ?? post.slug}</a> ${date(post.data.date)}</li>`)}
@@ -38,6 +40,7 @@ ${posts().map((post) => html`<li><a href="/posts/${post.slug}">${post.data.title
 
 const post = definePage({
   path: "/posts/:slug",
+  who: "anyone",
   paths: () => posts().map((entry) => ({ slug: entry.slug })),
   load: (ctx) => content.getEntry("posts", ctx.params.slug),
   title: (ctx) => ctx.data.data.title ?? ctx.data.slug,
@@ -51,6 +54,7 @@ ${content.render(ctx.data)}
 
 const about = definePage({
   path: "/about",
+  who: "anyone",
   title: "About",
   render: () => html`<h1>About</h1><p>This blog is built with Project Xload. Edit content/posts/ to write.</p>`,
 });
